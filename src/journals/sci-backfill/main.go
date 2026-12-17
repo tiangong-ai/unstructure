@@ -95,8 +95,10 @@ type runner struct {
 	codec tokenizer.Codec
 }
 
+var parserCapacity = map[int]int{140: 3, 141: 4, 148: 1}
+
 func (c settings) validateParser() error {
-	limit := map[int]int{140: 3, 141: 4}[c.ParserNode]
+	limit := parserCapacity[c.ParserNode]
 	if c.ParseCapacity < 1 || c.ParseCapacity > limit || (c.Mode == "backfill" && c.MaxCloudBacklog < 1) {
 		return errors.New("invalid parser capacity or cloud backlog")
 	}

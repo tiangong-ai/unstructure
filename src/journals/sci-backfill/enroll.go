@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -50,14 +51,11 @@ func enroll(ctx context.Context, c settings, file string) error {
 			if byPath {
 				key, err = doiFromPDFPath(key)
 			}
-			if err != nil || (!byPath && !uuidName.MatchString(key)) || (row[1] != "140" && row[1] != "141") {
+			node, nodeErr := strconv.Atoi(row[1])
+			if err != nil || (!byPath && !uuidName.MatchString(key)) || nodeErr != nil || strconv.Itoa(node) != row[1] || parserCapacity[node] == 0 {
 				return fmt.Errorf("invalid enrollment row %d", total+len(keys)+2)
 			}
-			node := int32(140)
-			if row[1] == "141" {
-				node = 141
-			}
-			keys, nodes = append(keys, key), append(nodes, node)
+			keys, nodes = append(keys, key), append(nodes, int32(node))
 		}
 		if len(keys) == 0 {
 			break

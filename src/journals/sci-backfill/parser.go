@@ -28,8 +28,8 @@ type parseTask struct {
 
 func runParser(ctx context.Context, c settings, command string) error {
 	token := os.Getenv("SCI_MINERU_TOKEN")
-	if token == "" || (c.ParserNode != 140 && c.ParserNode != 141) {
-		return errors.New("MinerU token and parser node 140/141 required")
+	if token == "" || parserCapacity[c.ParserNode] == 0 {
+		return errors.New("MinerU token and a supported parser node required")
 	}
 	db, err := pgx.Connect(ctx, c.DatabaseURL)
 	if err != nil {

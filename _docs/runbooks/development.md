@@ -13,7 +13,7 @@ checkPaths:
   - src/**
   - docker/**
 lastReviewedAt: 2026-12-17
-lastReviewedCommit: f109e23d27aa81da6134a54939b317b0588470e5
+lastReviewedCommit: 320c6eb299935db30fb590225d41fc3dcca11196
 ---
 
 # Unstructure Development Runbook
@@ -393,3 +393,11 @@ uses an isolated database and writes to smoke-only index and S3 paths. The
 historical job publishes Parquet for manual Pinecone import. Deploying the
 candidate is separate from enabling the worker, applying the production
 database migration, or changing search and daily-ingestion configuration.
+
+For the active SCI backfill, run paired submit and finalize instances on 142
+for each parser. Nodes 140, 141 and 148 allow 3, 4 and 1 files in flight.
+Check the deployed ledger constraint before adding a node. The creation
+schema does not change existing tables. Only reassign untouched queued rows
+with no lease, attempt or MinerU task ID. Lock those rows and update the
+matching PGMQ node in the same transaction. Keep in-flight tasks on their
+original parser through publication. Start the finalizer before submission.

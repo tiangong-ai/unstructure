@@ -5,7 +5,7 @@ This Go command prepares historical SCI journals for the new OpenSearch index an
 | Command | Host | Result |
 |---|---|---|
 | `prepare-index` | aws-soda | Creates or validates the configured new index and the four-field mapping. |
-| `enroll <manifest.csv>` | 142 | Resolves relative PDF paths to journal UUIDs, assigns node 140 or 141, and writes PGMQ messages in the same transaction. |
+| `enroll <manifest.csv>` | 142 | Resolves relative PDF paths to journal UUIDs, assigns node 140, 141 or 148, and writes PGMQ messages in the same transaction. |
 | `parse-submit`, `parse-finalize` | 142 | Submit advanced typed MinerU tasks, publish the original compressed JSON, and save the publication receipt. Run one process per command per node. |
 | `cloud` | aws-soda | Consumes SCI SQS, scans the task ledger for missed notifications, and writes OpenSearch and Parquet. |
 | `seal` | 142 or aws-soda | Closes a run to further enrollment. Once all tasks are terminal, the cloud worker flushes the last shard and verifies the S3 file list. |
@@ -28,7 +28,7 @@ Build with `go build -trimpath -o sci-backfill .`. All commands take one JSON co
 }
 ```
 
-`OpenAIKey` is required by `cloud`. Set `ParseCapacity` from 1 to 3 for node 140 and from 1 to 4 for node 141. Use the same setting for both processes on each node. The limit counts files being submitted, awaiting results, or being finalized. `MaxCloudBacklog` bounds the parsed tasks waiting for cloud work, with room for in-flight MinerU tasks. `ShardBytes` is the target based on the sum of source Parquet bytes. The final shard is flushed when the run finishes.
+`OpenAIKey` is required by `cloud`. Set `ParseCapacity` to 1–3 for node 140, 1–4 for node 141 and 1 for node 148. Use the same setting for both processes on each node. The limit counts files being submitted, awaiting results, or being finalized. `MaxCloudBacklog` bounds the parsed tasks waiting for cloud work, with room for in-flight MinerU tasks. `ShardBytes` is the target based on the sum of source Parquet bytes. The final shard is flushed when the run finishes.
 
 Use CSV columns `pdf_path,node`. Supply the original path relative to `docs/journals/`, for example `10.1016/0006-3207%252869%252990181-5.pdf`. Enrollment strips `.pdf`, URL-decodes twice, then resolves the exact DOI to `public.journals.id`. The submit worker restores the same encoded filename using the historical encoding rule. The existing `uuid,node` header also works. Enrollment is transactional per 100 rows and can resume with the same manifest before sealing. Verify each source file and its size before enrollment and use disjoint journal lists for successive batches that share an import directory. Resolve duplicate DOIs and missing journal metadata before enrollment.
 
