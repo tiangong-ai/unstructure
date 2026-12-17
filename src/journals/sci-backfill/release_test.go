@@ -18,6 +18,27 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+func TestParserCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		node, capacity, backlog int
+		valid                   bool
+	}{
+		{140, 3, 100, true},
+		{140, 4, 100, false},
+		{141, 1, 100, true},
+		{141, 4, 100, true},
+		{141, 5, 100, false},
+		{141, 0, 100, false},
+		{141, 4, 0, false},
+		{142, 1, 100, false},
+	} {
+		c := settings{Mode: "backfill", ParserNode: tc.node, ParseCapacity: tc.capacity, MaxCloudBacklog: tc.backlog}
+		if err := c.validateParser(); (err == nil) != tc.valid {
+			t.Errorf("node=%d capacity=%d backlog=%d: valid=%t, err=%v", tc.node, tc.capacity, tc.backlog, tc.valid, err)
+		}
+	}
+}
+
 func TestPublicationRecoversOriginalReceipt(t *testing.T) {
 	raw := []byte(`{"state":"SUCCESS","task_id":"sample","result":{"result":[{"text":"Hello","type":"text"}]}}`)
 	path := t.TempDir() + "/paper.json.zst"

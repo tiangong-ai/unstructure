@@ -95,6 +95,14 @@ type runner struct {
 	codec tokenizer.Codec
 }
 
+func (c settings) validateParser() error {
+	limit := map[int]int{140: 3, 141: 4}[c.ParserNode]
+	if c.ParseCapacity < 1 || c.ParseCapacity > limit || (c.Mode == "backfill" && c.MaxCloudBacklog < 1) {
+		return errors.New("invalid parser capacity or cloud backlog")
+	}
+	return nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Printf("SCI worker: %v", err)
@@ -121,9 +129,8 @@ func run() error {
 		return enroll(ctx, c, os.Args[2])
 	}
 	if os.Args[1] == "parse-submit" || os.Args[1] == "parse-finalize" {
-		limit := map[int]int{140: 3, 141: 1}[c.ParserNode]
-		if c.ParseCapacity < 1 || c.ParseCapacity > limit || (c.Mode == "backfill" && c.MaxCloudBacklog < 1) {
-			return errors.New("invalid parser capacity or cloud backlog")
+		if err := c.validateParser(); err != nil {
+			return err
 		}
 		return runParser(ctx, c, os.Args[1])
 	}

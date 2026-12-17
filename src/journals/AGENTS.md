@@ -11,8 +11,8 @@ checkPaths:
   - src/journals/**
   - _docs/architecture/repo-architecture.md
   - _docs/runbooks/development.md
-lastReviewedAt: 2026-11-14
-lastReviewedCommit: 502a16396cf1d97cb6b78594abf5946c34c3ab20
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: f109e23d27aa81da6134a54939b317b0588470e5
 ---
 
 # Journals Agent Notes
