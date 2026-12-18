@@ -12,8 +12,8 @@ checkPaths:
   - requirements.txt
   - src/**
   - docker/**
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: 320c6eb299935db30fb590225d41fc3dcca11196
+lastReviewedAt: 2026-12-18
+lastReviewedCommit: 774f77801bf2041c096126360b09a01def8d3594
 ---
 
 # Unstructure Development Runbook
@@ -394,10 +394,23 @@ historical job publishes Parquet for manual Pinecone import. Deploying the
 candidate is separate from enabling the worker, applying the production
 database migration, or changing search and daily-ingestion configuration.
 
-For the active SCI backfill, run paired submit and finalize instances on 142
-for each parser. Nodes 140, 141 and 148 allow 3, 4 and 1 files in flight.
-Check the deployed ledger constraint before adding a node. The creation
-schema does not change existing tables. Only reassign untouched queued rows
-with no lease, attempt or MinerU task ID. Lock those rows and update the
-matching PGMQ node in the same transaction. Keep in-flight tasks on their
-original parser through publication. Start the finalizer before submission.
+On 142, run one submitter and one finalizer per parser (140, 141, 148).
+Before starting submitters, verify authenticated readiness, the session
+advisory lock support and read/update access to the SCI PGMQ queue. A
+submitter can take fresh work from any of the three partitions. Keep all
+finalizers running until the sealed run has no unfinished local work.
+Check for missing or previously read messages if eligible rows stop moving.
+
+Test claims with `SCI_TEST_PG_SOCKET` set to the Unix socket directory of a
+disposable PostgreSQL instance. Run `go test -count=1 ./...` in the module.
+The fixture creates and drops its own test database. The regular test run
+skips that fixture when the variable is unset.
+
+To pause, stop the three `sci-backfill-parser@submit-<node>.service` user
+units, wait for zero submitting, submitted and finalizing rows for the run,
+then stop the matching finalizers. Allow 135 seconds for a bounded step
+to finish on SIGTERM. Restore the binary and launcher together on rollback.
+Start finalizers before submitters. An unchanged run resumes from its ledger
+without re-enrolling files or rewriting existing receipts. Compare published
+UUIDs and source PDF pages over timed intervals. Watch retries, mismatches,
+worker restarts and cloud backlog before increasing capacity.

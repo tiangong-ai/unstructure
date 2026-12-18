@@ -36,22 +36,25 @@ func runParser(ctx context.Context, c settings, command string) error {
 		return fmt.Errorf("parser ledger connection failed: %T", err)
 	}
 	defer db.Close(context.Background())
+	if command == "parse-submit" {
+		// Serialize capacity checks for the same run and destination.
+		var locked bool
+		if err := db.QueryRow(ctx, "select pg_try_advisory_lock(hashtext($1),$2)", c.RunID, c.ParserNode).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return errors.New("parser node already has a submitter")
+		}
+	}
 	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for ctx.Err() == nil {
-		var finished bool
-		if err := db.QueryRow(ctx, `select sealed and not exists(select 1 from private.sci_ingest_tasks
-    where run_id=$1 and parser_node=$2 and local_state not in ('done','failed'))
-    from private.sci_backfill_runs where run_id=$1`, c.RunID, c.ParserNode).Scan(&finished); err != nil {
-			return err
-		}
-		if finished {
-			return nil
-		}
-		_, err := db.Exec(ctx, `update private.sci_ingest_tasks set local_state='failed',local_lease=null,local_failed_at=now(),
+		if command == "parse-submit" {
+			_, err := db.Exec(ctx, `update private.sci_ingest_tasks set local_state='failed',local_lease=null,local_failed_at=now(),
     last_error='final MinerU submission lease expired'
     where run_id=$1 and parser_node=$2 and local_state='submitting' and local_attempts>=3 and local_lease<=now()`, c.RunID, c.ParserNode)
-		if err != nil {
-			return err
+			if err != nil {
+				return err
+			}
 		}
 		if command == "parse-submit" && c.MaxCloudBacklog > 0 {
 			var blocked bool
@@ -70,15 +73,26 @@ func runParser(ctx context.Context, c settings, command string) error {
 				continue
 			}
 		}
-		did, err := parserStep(ctx, db, client, c, command, token)
+		if ctx.Err() != nil {
+			break
+		}
+		// Drain the current bounded claim and receipt on shutdown.
+		did, err := parserStep(context.WithoutCancel(ctx), db, client, c, command, token)
 		if err != nil {
 			return err
 		}
 		if !did {
+			var finished bool
+			if err := db.QueryRow(ctx, parserFinishedSQL, c.RunID).Scan(&finished); err != nil {
+				return err
+			}
+			if finished {
+				return nil
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(3 * time.Second):
+			case <-time.After(time.Second):
 			}
 		}
 	}
@@ -90,17 +104,10 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	defer cancel()
 	var sql string
 	if command == "parse-submit" {
-		sql = `with candidate as (
-    select id from private.sci_ingest_tasks where run_id=$1 and parser_node=$2
-    and local_state in ('queued','submitting') and local_attempts<3 and coalesce(local_lease,'-infinity')<=now()
-    and (local_state='submitting' or (select count(*) from private.sci_ingest_tasks
-      where run_id=$1 and parser_node=$2 and local_state in ('submitting','submitted','finalizing'))<$3)
-    order by local_lease nulls first,id limit 1 for update skip locked)
-    update private.sci_ingest_tasks t set local_state='submitting',
-    local_attempts=t.local_attempts+case when t.local_state='queued' then 1 else 0 end,
-    local_lease=clock_timestamp()+interval '2 minutes'
-    from candidate where t.id=candidate.id
-    returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease`
+		if !parserReady(ctx, client, c.ParserNode, token) {
+			return false, nil
+		}
+		sql = submitClaimSQL
 	} else {
 		sql = `with candidate as (
     select id from private.sci_ingest_tasks where run_id=$1 and parser_node=$2

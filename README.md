@@ -13,8 +13,8 @@ checkPaths:
   - requirements.txt
   - src/**
   - docker/**
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: 320c6eb299935db30fb590225d41fc3dcca11196
+lastReviewedAt: 2026-12-18
+lastReviewedCommit: 774f77801bf2041c096126360b09a01def8d3594
 ---
 
 # TianGong AI Unstructure

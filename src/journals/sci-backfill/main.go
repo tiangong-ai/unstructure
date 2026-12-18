@@ -95,7 +95,7 @@ type runner struct {
 	codec tokenizer.Codec
 }
 
-var parserCapacity = map[int]int{140: 3, 141: 4, 148: 1}
+var parserCapacity = map[int]int{140: 4, 141: 4, 148: 4}
 
 func (c settings) validateParser() error {
 	limit := parserCapacity[c.ParserNode]
@@ -134,7 +134,11 @@ func run() error {
 		if err := c.validateParser(); err != nil {
 			return err
 		}
-		return runParser(ctx, c, os.Args[1])
+		err := runParser(ctx, c, os.Args[1])
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
 	}
 	awsc, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {

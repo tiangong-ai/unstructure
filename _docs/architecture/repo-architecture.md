@@ -11,8 +11,8 @@ checkPaths:
   - src/**
   - docker/**
   - requirements.txt
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: 320c6eb299935db30fb590225d41fc3dcca11196
+lastReviewedAt: 2026-12-18
+lastReviewedCommit: 774f77801bf2041c096126360b09a01def8d3594
 ---
 
 # Unstructure Architecture
@@ -159,8 +159,11 @@ not delay collection of running parser results. No extra queue/table is needed.
 ### SCI historical journal backfill candidate
 
 The separate [Go backfill command](../../src/journals/sci-backfill/README.md)
-uses journal UUIDs in an SCI task ledger, the existing two MinerU nodes, the
-raw JSON publication path, and the S3 notification queue. The EC2 consumer
+uses journal UUIDs in an SCI task ledger, a shared queue on 142 for three
+MinerU parsers (140, 141, 148), the raw JSON publication path and the S3
+notification queue. The first claim binds the document to a ready parser.
+Retries and result retrieval stay there. The GPUStack model route balances
+inference requests independently of the document assignment. The EC2 consumer
 can recover missing notifications by checking due ledger rows against S3.
 It writes new fulltext documents to `sci_v1`, keeps immutable per-paper
 vectors in an S3 staging prefix, and commits Parquet shard receipts from
