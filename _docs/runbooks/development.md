@@ -13,7 +13,7 @@ checkPaths:
   - src/**
   - docker/**
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: 26108a8bca84bbb7279e831ef49b66c0e4d4aa32
+lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
 ---
 
 # Unstructure Development Runbook
@@ -414,3 +414,38 @@ Start finalizers before submitters. An unchanged run resumes from its ledger
 without re-enrolling files or rewriting existing receipts. Compare published
 UUIDs and source PDF pages over timed intervals. Watch retries, mismatches,
 worker restarts and cloud backlog before increasing capacity.
+
+### SCI cloud consumers
+
+Run the disposable PostgreSQL tests above with `go test -race -count=1 ./...`
+and a C compiler. The cloud fixture uses synthetic papers and an in-memory
+HTTP transport for SQS, S3, OpenSearch and embeddings. It exercises 2, 3 and
+4 consumers, duplicate delivery, independent branch failures, shard upload
+during processing, final flush, cancellation and lost controller sessions.
+Use live receipts for capacity decisions.
+
+1. Verify the active EC2 unit, release, run and destination, service health
+   and connection budget (consumers plus two sessions). Save the previous
+   binary and private settings on the host. Leave the parser services, backlog
+   threshold, model route, batch sizes, quotas and shard target unchanged.
+2. Stop the single cloud service between settings. Allow active leases and
+   shard writes to finish. The candidate stops polling on SIGTERM. Allow
+   more than ten minutes for a shard before a forced stop. Confirm the old
+   session lock is gone. Use the same run and change only `CloudConcurrency`
+   in the private JSON, then start one process. No migration or re-enrollment
+   is required.
+3. Test 2, 3 and 4 in comparable, equally long windows after warm-up.
+   Record distinct staged papers and chunks per minute, retries, errors,
+   running leases, pending depth, oldest age, shard receipts and unsharded
+   bytes. Include shard cycles and repeat close results. Separate supply-limited
+   intervals from saturated ones. Verify the best stable setting again.
+4. Stop on mismatched receipts, rising terminal failures, sustained throttling
+   or growing shard debt. Drain and restore the previous binary and its
+   matching settings together. Older releases reject unknown JSON fields.
+   Keep the ledger, immutable staging objects and outstanding shard reservations.
+
+For published papers with zero cloud attempts, check task identity, typed
+blocks and checksums on 142 and NAS, then the Cloud Sync record and the
+destination object. A missing event alone does not prove the object is
+missing. Limit any approved re-sync to verified files. Check fulltext,
+stage and uploaded shard receipts before closing the incident.

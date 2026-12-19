@@ -12,7 +12,7 @@ checkPaths:
   - docker/**
   - requirements.txt
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: 26108a8bca84bbb7279e831ef49b66c0e4d4aa32
+lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
 ---
 
 # Unstructure Architecture
@@ -164,8 +164,11 @@ MinerU parsers (140, 141, 148), the raw JSON publication path and the S3
 notification queue. The first claim binds the document to a ready parser.
 Retries and result retrieval stay there. The GPUStack model route balances
 inference requests independently of the document assignment. The EC2 consumer
-can recover missing notifications by checking due ledger rows against S3.
-It writes new fulltext documents to `sci_v1`, keeps immutable per-paper
-vectors in an S3 staging prefix, and commits Parquet shard receipts from
-durable member sets. The import root contains only final shards. Query
+holds a session lock per index. In one process, up to four consumers
+use independent connections and atomic leases. One also checks due ledger
+rows against S3 to recover missing notifications. Each paper writes
+fulltext to `sci_v1` and stages immutable vectors in S3 concurrently.
+Both must succeed before the staged receipt commits. A single independent
+shard writer reads durable member sets and commits Parquet receipts.
+The import root contains only final shards. Query
 cutover and manual Pinecone import are separate operations.

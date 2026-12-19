@@ -33,38 +33,34 @@ func readTask(row pgx.Row) (task, error) {
 	return t, err
 }
 
-func (r *runner) consume(ctx context.Context) error {
-	log.Printf("cloud ready run=%s index=%s", r.cfg.RunID, r.cfg.Index)
+func (r *runner) receive(ctx, poll context.Context, scanner bool) error {
 	nextScan := time.Now()
 	// Give S3 notifications a chance to arrive before the first fallback scan.
 	if r.cfg.Mode == "smoke" {
 		nextScan = nextScan.Add(time.Duration(r.cfg.ScanSeconds) * time.Second)
 	}
-	for ctx.Err() == nil {
-		if !time.Now().Before(nextScan) {
-			if err := r.reconcile(ctx); err != nil {
+	for poll.Err() == nil {
+		if r.db.IsClosed() {
+			return errors.New("cloud session disconnected")
+		}
+		if scanner && !time.Now().Before(nextScan) {
+			if err := r.reconcile(ctx, poll); err != nil {
 				return err
 			}
 			nextScan = time.Now().Add(time.Duration(r.cfg.ScanSeconds) * time.Second)
 		}
-		if err := r.pack(ctx, false); err != nil {
-			return err
+		if poll.Err() != nil {
+			break
 		}
-		var sealed, pending bool
-		if err := r.db.QueryRow(ctx, `select sealed, exists(select 1 from private.sci_ingest_tasks
-    where run_id=$1 and (local_state not in ('done','failed') or
-    (local_state='done' and cloud_state in ('queued','running')))) from private.sci_backfill_runs where run_id=$1`, r.cfg.RunID).Scan(&sealed, &pending); err != nil {
-			return err
+		msgs, err := r.sqs.ReceiveMessage(poll, &sqs.ReceiveMessageInput{QueueUrl: aws.String(queue), MaxNumberOfMessages: 1, WaitTimeSeconds: 5, VisibilityTimeout: leaseSeconds + 30})
+		if poll.Err() != nil {
+			break
 		}
-		if sealed && !pending {
-			return r.finishRun(ctx)
-		}
-		msgs, err := r.sqs.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{QueueUrl: aws.String(queue), MaxNumberOfMessages: 1, WaitTimeSeconds: 5, VisibilityTimeout: leaseSeconds + 30})
 		if err != nil {
 			return err
 		}
 		for _, m := range msgs.Messages {
-			owned, done := r.event(ctx, aws.ToString(m.Body))
+			owned, done := r.event(ctx, poll, aws.ToString(m.Body))
 			if !owned {
 				continue
 			}
@@ -92,7 +88,7 @@ type objectEvent struct {
 	}
 }
 
-func (r *runner) event(ctx context.Context, body string) (bool, bool) {
+func (r *runner) event(ctx, poll context.Context, body string) (bool, bool) {
 	var e objectEvent
 	if json.Unmarshal([]byte(body), &e) != nil || len(e.Records) == 0 {
 		return false, false
@@ -111,6 +107,9 @@ func (r *runner) event(ctx context.Context, body string) (bool, bool) {
 	}
 	allDone := true
 	for _, id := range ids {
+		if poll.Err() != nil {
+			return true, false
+		}
 		t, err := readTask(r.db.QueryRow(ctx, "select "+taskFields+" from private.sci_ingest_tasks where run_id=$1 and journal_id=$2", r.cfg.RunID, id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, false
@@ -127,7 +126,7 @@ func (r *runner) event(ctx context.Context, body string) (bool, bool) {
 	return true, allDone
 }
 
-func (r *runner) reconcile(ctx context.Context) error {
+func (r *runner) reconcile(ctx, poll context.Context) error {
 	tag, err := r.db.Exec(ctx, `update private.sci_ingest_tasks
   set cloud_state='failed',lease_owner=null,lease_until=null,last_error='worker lease expired on final attempt'
   where run_id=$1 and local_state='done' and cloud_state='running'
@@ -164,6 +163,9 @@ func (r *runner) reconcile(ctx context.Context) error {
 		return err
 	}
 	for _, t := range tasks {
+		if poll.Err() != nil {
+			break
+		}
 		r.process(ctx, t, "ledger")
 	}
 	return nil
@@ -200,7 +202,7 @@ func (r *runner) process(parent context.Context, t task, source string) bool {
       lease_until=now()+make_interval(secs=>$4)
   where run_id=$1 and id=$2 and local_state='done' and mineru_task_id::text=$5
     and cloud_state in ('queued','running') and cloud_attempts<3 and coalesce(lease_until,'-infinity')<=now()
-  returning cloud_attempts`, r.cfg.RunID, t.id, owner, leaseSeconds, t.mineru).Scan(&t.attempt)
+  returning cloud_attempts,opensearch_done_at is not null`, r.cfg.RunID, t.id, owner, leaseSeconds, t.mineru).Scan(&t.attempt, &t.fulltext)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			log.Printf("claim %s: %v", t.id, err)
@@ -244,11 +246,16 @@ func (r *runner) processClaim(ctx context.Context, t task, owner string, p parse
 	for i, chunk := range chunks {
 		docs[i] = metadata{Text: chunk, DOI: t.doi, Journal: t.journal, Date: date.Unix()}
 	}
-	var fulltextErr error
-	if !t.fulltext {
-		fulltextErr = r.fulltext(ctx, t, owner, docs)
+	// Only the fulltext branch touches pgx. Join both before saving a
+	// receipt or releasing the lease, even when one branch fails.
+	fulltext := make(chan error, 1)
+	if t.fulltext {
+		fulltext <- nil
+	} else {
+		go func() { fulltext <- r.fulltext(ctx, t, owner, docs) }()
 	}
 	size, hash, stageErr := r.ensureStage(ctx, t, docs)
+	fulltextErr := <-fulltext
 	if fulltextErr != nil || stageErr != nil {
 		return errors.Join(fulltextErr, stageErr)
 	}

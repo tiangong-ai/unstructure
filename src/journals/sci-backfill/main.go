@@ -43,10 +43,14 @@ type settings struct {
 	Mode, RunID, Index, Namespace, DatabaseURL, OpenAIKey string
 	ShardBytes                                            int
 	ScanSeconds                                           int
+	CloudConcurrency                                      int
 	ParserNode, ParseCapacity, MaxCloudBacklog            int
 }
 
 func (c settings) validate() error {
+	if c.CloudConcurrency < 0 || c.CloudConcurrency > 4 {
+		return errors.New("cloud concurrency must be 1-4 or zero for the default")
+	}
 	if !runName.MatchString(c.RunID) || c.ShardBytes < 1 || c.ShardBytes > 256<<20 || c.ScanSeconds < 1 || c.ScanSeconds > 300 {
 		return errors.New("invalid run, shard size or scan interval")
 	}
@@ -145,11 +149,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	codec, err := tokenizer.Get(tokenizer.Cl100kBase)
-	if err != nil {
-		return err
-	}
-	r := runner{cfg: c, s3: s3.NewFromConfig(awsc), sqs: sqs.NewFromConfig(awsc), creds: awsc.Credentials, http: &http.Client{Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, codec: codec}
+	r := runner{cfg: c, s3: s3.NewFromConfig(awsc), sqs: sqs.NewFromConfig(awsc), creds: awsc.Credentials, http: &http.Client{Timeout: 50 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if os.Args[1] == "prepare-index" {
 		return r.prepareIndex(ctx)
 	}

@@ -22,6 +22,7 @@ Build with `go build -trimpath -o sci-backfill .`. All commands take one JSON co
   "OpenAIKey": "<read from runtime secret>",
   "ShardBytes": 134217728,
   "ScanSeconds": 25,
+  "CloudConcurrency": 1,
   "ParserNode": 140,
   "ParseCapacity": 3,
   "MaxCloudBacklog": 100
@@ -35,6 +36,16 @@ The manifest node selects an initial partition. Finish enrollment before enablin
 Use CSV columns `pdf_path,node`. Supply the original path relative to `docs/journals/`, for example `10.1016/0006-3207%252869%252990181-5.pdf`. Enrollment strips `.pdf`, URL-decodes twice, then resolves the exact DOI to `public.journals.id`. The submit worker restores the same encoded filename using the historical encoding rule. The existing `uuid,node` header also works. Enrollment is transactional per 100 rows and can resume with the same manifest before sealing. Verify each source file and its size before enrollment and use disjoint journal lists for successive batches that share an import directory. Resolve duplicate DOIs and missing journal metadata before enrollment.
 
 Before activation, inspect the production ledger and apply the reviewed `schema.sql`. Verify the SCI PGMQ queue exists, prior SCI messages are drained, and the legacy SCI consumer is stopped before enrolling new jobs. The old worker reads the same PGMQ queue and would archive unfamiliar IDs. The new parser uses the ledger for bounded claims and archives its PGMQ entry when the MinerU task ID is durable. This release candidate does not migrate the production ledger or start either parser process. Use a service supervisor to restart a stopped cloud worker. A cloud session lock prevents two workers in the same ledger from writing the new index simultaneously.
+
+Set `CloudConcurrency` in the cloud service only. It accepts 1 through 4.
+An omitted or zero value selects one consumer. Budget two additional database
+sessions for the index lock and the single shard writer. One consumer also
+checks for missed notifications. Both paths take the same task lease. Each
+consumer runs fulltext and vector staging concurrently and waits for both
+before saving the staging receipt. Retries reuse committed fulltext and
+validate existing staging objects. Only the shard writer packs staged papers
+until the pool drains, when the controller flushes the sealed run.
+See [rollout and rollback](../../../_docs/runbooks/development.md#sci-cloud-consumers).
 
 The parser publishes to the existing `journal_pickle_v1/<UUID>.json.zst` path. The cloud worker compares the MinerU task ID before claiming, and checks for eligible S3 objects even if the event is missing. A missing object, stale version, or unsynced artifact does not consume an attempt. Monitor those rows and the SQS oldest-message age. Expired final attempts are marked failed. An OpenSearch receipt and `fulltext_time` commit together. Successful fulltext writes are reused if the vector branch fails.
 

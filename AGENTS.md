@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: 26108a8bca84bbb7279e831ef49b66c0e4d4aa32
+lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
 ---
 
 # TianGong AI Unstructure Agent Contract
