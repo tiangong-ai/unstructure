@@ -47,6 +47,25 @@ validate existing staging objects. Only the shard writer packs staged papers
 until the pool drains, when the controller flushes the sealed run.
 See [rollout and rollback](../../../_docs/runbooks/development.md#sci-cloud-consumers).
 
+Check the rendered text after merging short lines. When one table row
+exceeds 8,192 tokens, split its columns together with their headers. Split
+a long cell at Unicode character boundaries and repeat its header. Recount
+each fragment. For embeddings, try the usual space in place of newlines.
+If that exceeds the limit, retry the count with the indexed text unchanged.
+Reject inputs that still exceed the limit. Each indexed chunk keeps one
+vector and the batch limits remain 1,000 inputs and 300,000 tokens.
+
+The initial read and decode have a 150-second budget. If the decoded
+JSON blocks total at least 1 MiB, the total processing budget from the
+start of the read is 570 seconds and the claim lasts 600 seconds. Smaller
+papers keep the 150-second total budget and 180-second claim. A redelivered
+notification cannot claim a paper while its database lease is active.
+
+R9 keeps a three-second match timeout. A matcher error stops cleaning
+that paper and returns a generic error to the claim handler. The worker
+discards partial output and keeps other consumers running. Avoid logging
+the underlying error because it can contain the entire input.
+
 The parser publishes to the existing `journal_pickle_v1/<UUID>.json.zst` path. The cloud worker compares the MinerU task ID before claiming, and checks for eligible S3 objects even if the event is missing. A missing object, stale version, or unsynced artifact does not consume an attempt. Monitor those rows and the SQS oldest-message age. Expired final attempts are marked failed. An OpenSearch receipt and `fulltext_time` commit together. Successful fulltext writes are reused if the vector branch fails.
 
 The per-paper vector result is saved under `processed_docs/sci-parquet-stage/<run>/`, outside the import root. On retry the worker validates the existing file against the task and reuses it. The ledger reserves a shard ID and member set before uploading to `processed_docs/pinecone/sci_v1/`. Conditional uploads preserve existing objects. Shard and task receipts commit together. At completion, the worker checks the current run's vector count against its task receipts, then checks the S3 file names and sizes against uploaded shard receipts from all backfill runs. Keep earlier shards in this directory so the manual import includes the papers from every batch. Keep stage objects through final verification and manual import. Set `embedding_time` after successful manual import and acceptance.

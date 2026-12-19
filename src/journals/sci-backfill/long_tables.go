@@ -100,12 +100,59 @@ func splitTableRows(table *nethtml.Node, count func(string) (int, error), limit 
 			chunks = append(chunks, renderTable(headers, rows[start:i], width, false))
 			total, start = 0, i
 		}
+		// Row grouping cannot shrink an individual wide row. Only change
+		// the legacy representation when the final (unindented) row fails.
+		if n > limit {
+			if err := appendTableRow(headers, row, width, count, &chunks); err != nil {
+				return nil, err
+			}
+			total, start = 0, i+1
+			continue
+		}
 		total += n
 	}
 	if start < len(rows) {
 		chunks = append(chunks, renderTable(headers, rows[start:], width, false))
 	}
 	return chunks, nil
+}
+
+// Partition columns and their headings together. Keep every fragment a
+// complete table. For a single very long value, repeat its column header.
+func appendTableRow(headers [][]string, row []string, width int, count func(string) (int, error), out *[]string) error {
+	text := renderTable(headers, [][]string{row}, width, false)
+	n, err := count(text)
+	if err != nil {
+		return err
+	}
+	if n <= maxInputTokens {
+		*out = append(*out, text)
+		return nil
+	}
+	if width <= 1 {
+		if len(row) != 1 || len([]rune(row[0])) < 2 {
+			return fmt.Errorf("table header exceeds token limit")
+		}
+		v := []rune(row[0])
+		for _, part := range [][]rune{v[:len(v)/2], v[len(v)/2:]} {
+			if err := appendTableRow(headers, []string{string(part)}, 1, count, out); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, bounds := range [][2]int{{0, width / 2}, {width / 2, width}} {
+		lo, hi := bounds[0], bounds[1]
+		slice := func(v []string) []string { return v[min(lo, len(v)):min(hi, len(v))] }
+		h := make([][]string, len(headers))
+		for i, header := range headers {
+			h[i] = slice(header)
+		}
+		if err := appendTableRow(h, slice(row), hi-lo, count, out); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type tableSpan struct {

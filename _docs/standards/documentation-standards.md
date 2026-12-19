@@ -13,7 +13,7 @@ checkPaths:
   - .github/workflows/docpact.yml
   - _docs/**
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
+lastReviewedCommit: 339c4721e7462fd1d4c41bdea1b8e94c86a2e3fb
 ---
 
 # Unstructure Documentation Standards

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,10 @@ func (m *rxMatch) Group(i int) string {
 
 var rxCache sync.Map
 
+// regexp2 errors can include the entire source text. Unwind this paper
+// without sending the input to the journal or the task ledger.
+var errRegex = errors.New("regular expression evaluation failed")
+
 func rx(pattern string) *regexp2.Regexp {
 	if v, ok := rxCache.Load(pattern); ok {
 		return v.(*regexp2.Regexp)
@@ -89,7 +94,7 @@ func matchOf(m *regexp2.Match) *rxMatch {
 func rxFind(pattern, text string) *rxMatch {
 	m, err := rx(pattern).FindStringMatch(text)
 	if err != nil {
-		panic(err)
+		panic(errRegex)
 	}
 	return matchOf(m)
 }
@@ -103,7 +108,7 @@ func rxAll(pattern, text string) []*rxMatch {
 		m, err = p.FindNextMatch(m)
 	}
 	if err != nil {
-		panic(err)
+		panic(errRegex)
 	}
 	return out
 }
@@ -113,7 +118,7 @@ func rxFull(pattern, text string) bool { return rxHas("\\A(?:"+pattern+")\\z", t
 func rxReplace(pattern, replacement, text string) string {
 	out, err := rx(pattern).Replace(text, replacement, -1, -1)
 	if err != nil {
-		panic(err)
+		panic(errRegex)
 	}
 	return out
 }

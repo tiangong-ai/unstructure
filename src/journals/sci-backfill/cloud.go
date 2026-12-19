@@ -171,6 +171,18 @@ func (r *runner) reconcile(ctx, poll context.Context) error {
 	return nil
 }
 
+// Repetitive tables compress well, so size the lease from decoded blocks.
+func paperLease(p parserResponse) int {
+	size := 0
+	for _, block := range p.Result.Chunks {
+		size += len(block)
+		if size >= 1<<20 {
+			return 600
+		}
+	}
+	return leaseSeconds
+}
+
 func (r *runner) process(parent context.Context, t task, source string) bool {
 	if t.state == "failed" || t.state == "staged" || t.state == "parquet_ready" {
 		return true
@@ -178,17 +190,18 @@ func (r *runner) process(parent context.Context, t task, source string) bool {
 	if t.mineru == "" {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(parent, 150*time.Second)
-	defer cancel()
+	started := time.Now()
+	readCtx, stopRead := context.WithTimeout(parent, (leaseSeconds-30)*time.Second)
+	defer stopRead()
 	key := r.cfg.rawPrefix() + t.journalID + ".json.zst"
-	data, _, err := r.get(ctx, key, 64<<20)
+	data, _, err := r.get(readCtx, key, 64<<20)
 	if err != nil {
 		if !s3Status(err, 404) {
 			log.Printf("raw read %s: %v", t.journalID, err)
 		}
 		return false
 	}
-	parsed, err := decode(ctx, data)
+	parsed, err := decode(readCtx, data)
 	if err != nil {
 		log.Printf("raw decode %s: %v", t.journalID, err)
 		return false
@@ -196,13 +209,18 @@ func (r *runner) process(parent context.Context, t task, source string) bool {
 	if parsed.TaskID != t.mineru {
 		return false
 	}
+	// Reserve 30s to save a failure before expiry. If the SQS message
+	// reappears, the atomic claim still excludes the live lease.
+	lease := paperLease(parsed)
+	ctx, cancel := context.WithDeadline(parent, started.Add(time.Duration(lease-30)*time.Second))
+	defer cancel()
 	owner := fmt.Sprintf("%s-%d", t.id, time.Now().UnixNano())
 	err = r.db.QueryRow(ctx, `update private.sci_ingest_tasks
   set cloud_state='running',cloud_attempts=cloud_attempts+1,lease_owner=$3,
       lease_until=now()+make_interval(secs=>$4)
   where run_id=$1 and id=$2 and local_state='done' and mineru_task_id::text=$5
     and cloud_state in ('queued','running') and cloud_attempts<3 and coalesce(lease_until,'-infinity')<=now()
-  returning cloud_attempts,opensearch_done_at is not null`, r.cfg.RunID, t.id, owner, leaseSeconds, t.mineru).Scan(&t.attempt, &t.fulltext)
+  returning cloud_attempts,opensearch_done_at is not null`, r.cfg.RunID, t.id, owner, lease, t.mineru).Scan(&t.attempt, &t.fulltext)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			log.Printf("claim %s: %v", t.id, err)

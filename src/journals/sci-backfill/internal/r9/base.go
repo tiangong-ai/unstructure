@@ -12,6 +12,8 @@ const numberedStart = `(?m)^\s*(?:\[(\d{1,4})\]|\((\d{1,4})\)|(\d{1,4})[.]?\s*)(
 var punctuation = strings.NewReplacer("（", "(", "）", ")", "，", ",", "；", ";")
 
 func protected(t string) bool {
+	// Ethics terms can occur anywhere on a line. Searching for them
+	// directly avoids rescanning the suffix after each sentence boundary.
 	return rxHas(nonTargetPattern, t) || rxHas(narrativePattern, t) || rxHas(extraProtected, t)
 }
 

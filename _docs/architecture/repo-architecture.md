@@ -12,7 +12,7 @@ checkPaths:
   - docker/**
   - requirements.txt
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
+lastReviewedCommit: 339c4721e7462fd1d4c41bdea1b8e94c86a2e3fb
 ---
 
 # Unstructure Architecture
@@ -168,6 +168,9 @@ holds a session lock per index. In one process, up to four consumers
 use independent connections and atomic leases. One also checks due ledger
 rows against S3 to recover missing notifications. Each paper writes
 fulltext to `sci_v1` and stages immutable vectors in S3 concurrently.
+The worker checks token limits after rendering wide tables, merging text
+and preparing embedding inputs. Both branches share the same chunk IDs.
+Decoded block size determines the lease duration for a claimed paper.
 Both must succeed before the staged receipt commits. A single independent
 shard writer reads durable member sets and commits Parquet receipts.
 The import root contains only final shards. Query

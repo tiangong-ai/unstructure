@@ -82,14 +82,49 @@ func (r *runner) clean(ctx context.Context, response parserResponse) ([]string, 
 	if len(chunks) == 0 {
 		return nil, errors.New("empty final chunks")
 	}
-	for i := range chunks {
-		chunks[i] = strings.ReplaceAll(chunks[i], "\uFFFD", " ")
-		n, err := r.codec.Count(chunks[i])
-		if err != nil || n > 8192 || strings.TrimSpace(chunks[i]) == "" {
-			return nil, errors.New("invalid merged chunk")
+	var out []string
+	for _, chunk := range chunks {
+		chunk = strings.ReplaceAll(chunk, "\uFFFD", " ")
+		if strings.TrimSpace(chunk) == "" {
+			return nil, errors.New("empty merged chunk")
+		}
+		// Even individually short lines can overflow after concatenation.
+		if err := appendBounded(chunk, r.codec.Count, &out); err != nil {
+			return nil, err
 		}
 	}
-	return chunks, nil
+	return out, nil
+}
+
+// Prefer a line/word boundary near the middle. Count both halves again:
+// byte length and token count do not have a fixed ratio.
+func appendBounded(text string, count func(string) (int, error), out *[]string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	n, err := count(text)
+	if err != nil {
+		return err
+	}
+	if n <= maxInputTokens {
+		*out = append(*out, text)
+		return nil
+	}
+	runes := []rune(text)
+	if len(runes) < 2 {
+		return errors.New("unsplittable chunk")
+	}
+	mid := len(runes) / 2
+	for i := mid; i > mid/2; i-- {
+		if runes[i-1] == ' ' || runes[i-1] == '\n' {
+			mid = i
+			break
+		}
+	}
+	if err := appendBounded(string(runes[:mid]), count, out); err != nil {
+		return err
+	}
+	return appendBounded(string(runes[mid:]), count, out)
 }
 
 func (r *runner) vector(ctx context.Context, task, doi string, docs []metadata) ([]parquetRow, error) {

@@ -8,7 +8,15 @@ import (
 	"sort"
 )
 
-func Clean(blocks []Block) (Result, error) {
+func Clean(blocks []Block) (result Result, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			if v != errRegex {
+				panic(v)
+			}
+			result, err = Result{}, errRegex
+		}
+	}()
 	for _, b := range blocks {
 		if _, ok := b["text"].(string); !ok {
 			return Result{}, errors.New("expected raw blocks with string text")

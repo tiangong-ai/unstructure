@@ -13,7 +13,7 @@ checkPaths:
   - src/**
   - docker/**
 lastReviewedAt: 2026-12-19
-lastReviewedCommit: fe72ebea67a4f1e841aea8dcd87fd1dc311f065b
+lastReviewedCommit: 339c4721e7462fd1d4c41bdea1b8e94c86a2e3fb
 ---
 
 # Unstructure Development Runbook
@@ -449,3 +449,35 @@ blocks and checksums on 142 and NAS, then the Cloud Sync record and the
 destination object. A missing event alone does not prove the object is
 missing. Limit any approved re-sync to verified files. Check fulltext,
 stage and uploaded shard receipts before closing the incident.
+
+### Recovering failed SCI cloud tasks
+
+1. Snapshot only the approved tasks and their attempt counts in private
+   storage. Match the run, journal, DOI, parser task and raw object digest.
+   Check active leases, partial writes, staging objects and shard membership.
+   Stop on conflicting evidence. Keep any existing fulltext receipt.
+2. Replay cleaning and embedding batch construction offline. Check final
+   token counts, table fragments and chunk counts. For papers with committed
+   fulltext, compare ordered chunk digests before and after the change.
+   Resolve any difference before retrying the vector branch.
+3. Back up the matching binary, launcher and configuration. Drain the cloud
+   service, install the tested build, then check the active binary and unique
+   index lock. Allow for 600-second leases on large decoded inputs and a
+   ten-minute shard write. Keep the existing eleven-minute stop timeout.
+4. For verified terminal failures with no lease or stage, grant one attempt
+   with a guarded update on the original tasks. A change from three attempts
+   to two restores one slot. Retain the snapshot for the true attempt history.
+   Start with one example per cause, check both receipts, then release the
+   remaining approved tasks to the ledger scanner. Leave other tasks alone.
+5. Compare OpenSearch counts by DOI and Parquet staging rows with the
+   expected chunks. Verify uploaded shard receipts against **all** members,
+   including ordinary papers. On regression, drain and restore the matched
+   release. Keep successful writes and investigate any failed retry individually.
+   Manual Pinecone import and search cutover require separate verification.
+
+For an interrupted final attempt, check whether other in-flight papers
+recovered. Wait for lease expiry and scanner reconciliation. If the task
+becomes terminal, inspect both remote destinations and the ledger again
+before restoring an attempt. An R9 match timeout now fails just that
+paper. Keep older diagnostic logs private because the matching library
+can include source text in its error.
