@@ -12,8 +12,8 @@ checkPaths:
   - requirements.txt
   - src/**
   - docker/**
-lastReviewedAt: 2026-12-18
-lastReviewedCommit: 774f77801bf2041c096126360b09a01def8d3594
+lastReviewedAt: 2026-12-19
+lastReviewedCommit: 26108a8bca84bbb7279e831ef49b66c0e4d4aa32
 ---
 
 # Unstructure Development Runbook

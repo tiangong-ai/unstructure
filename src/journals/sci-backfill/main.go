@@ -95,7 +95,8 @@ type runner struct {
 	codec tokenizer.Codec
 }
 
-var parserCapacity = map[int]int{140: 4, 141: 4, 148: 4}
+// Deployment ceilings. The launcher selects each node's active window.
+var parserCapacity = map[int]int{140: 12, 141: 8, 148: 4}
 
 func (c settings) validateParser() error {
 	limit := parserCapacity[c.ParserNode]
