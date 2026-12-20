@@ -13,7 +13,7 @@ checkPaths:
   - src/**
   - docker/**
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: 873e61a14c895606f529a0e52fff4c4fcea56466
+lastReviewedCommit: e07c06633f3a865d026ef8fcd771c229262a9954
 ---
 
 # Unstructure Development Runbook
@@ -450,8 +450,18 @@ Use live receipts for capacity decisions.
    matching settings together. Older releases reject unknown JSON fields.
    Keep the ledger, immutable staging objects and outstanding shard reservations.
 
-For published papers with zero cloud attempts, check task identity, typed
-blocks and checksums on 142 and NAS, then the Cloud Sync record and the
+Deploy compatible [block validation](../../src/journals/sci-backfill/README.md#mineru-block-validation)
+to the cloud consumer before rolling the local finalizers one at a time.
+For a previous no-type rejection, match the original gateway receipt,
+PDF checksum, task ID and archived message. Replay the exact response
+through publication, decoding, cleaning and embedding batch selection
+offline. Restore only the matching receipt to the existing finalizer
+after confirming there is no other active claim or published artifact.
+Preserve attempts and the original submission time. Do not synthesize
+labels, reset archived messages or resubmit the PDF.
+
+For published papers with zero cloud attempts, check task identity, block
+validation and checksums on 142 and NAS, then the Cloud Sync record and the
 destination object. A missing event alone does not prove the object is
 missing. Limit any approved re-sync to verified files. Check fulltext,
 stage and uploaded shard receipts before closing the incident.

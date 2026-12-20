@@ -33,6 +33,18 @@ Build with `go build -trimpath -o sci-backfill .`. All commands take one JSON co
 
 The manifest node selects the initial partition. Finish enrollment before enabling the pool. A fresh claim requires an untouched file and a matching unread PGMQ message. Claiming updates ownership, lease and the message together. The conditional receipt update and message archive run in one SQL statement. A stale lease cannot archive a message.
 
+### MinerU block validation
+
+Keep requesting `chunk_type=true`. Ordinary prose can omit `type` or return
+`null` even when the request enables types. A response containing only such
+blocks must have nonblank text in every block and positive integer
+`page_number` values in nondecreasing order. Pages can repeat or skip.
+An explicit type must be a nonblank string. A document with at least one
+explicit type keeps its existing page handling. Both paths require a
+successful task, a nonempty result list and string text in every block.
+Check task identity at retrieval and consumption. Preserve the original
+JSON through compression and cloud ingestion, including omitted fields.
+
 ### Unified parser on 142
 
 Set `ParserGateway=true`, `ParserNode=0`, `ParseCapacity=20` and `MaxCloudBacklog=100` for both parser commands. Owner 0 binds the receipt to the private loopback gateway on port 27750. Enrollment still uses 140, 141 or 148. Direct mode keeps its existing address and per-node limits. Use a separate SCI bearer for the gateway with parse-only, normal priority and required idempotency keys. The gateway assigns up to 10, 8 and 2 whole documents respectively, and keeps the mapping to the actual node and remote task ID.

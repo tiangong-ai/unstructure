@@ -88,7 +88,12 @@ func testCloudPool(t *testing.T, sock string, n int) {
 	}
 	messages := make(chan string, papers+4)
 	const mineru = "00000000-0000-0000-0000-000000000001"
-	raw, err := artifact.Compress([]byte(`{"task_id":"` + mineru + `","state":"SUCCESS","result":{"result":[{"type":"text","text":"Synthetic test of scientific document ingestion."}]}}`))
+	block := `{"type":"text","text":"Synthetic test of scientific document ingestion."}`
+	if n == 3 {
+		// Exercise the production concurrency with prose-only parser output.
+		block = `{"page_number":1,"text":"Synthetic test of scientific document ingestion."}`
+	}
+	raw, err := artifact.Compress([]byte(`{"task_id":"` + mineru + `","state":"SUCCESS","result":{"result":[` + block + `]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

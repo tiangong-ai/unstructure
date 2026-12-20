@@ -14,7 +14,7 @@ checkPaths:
   - src/**
   - docker/**
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: 873e61a14c895606f529a0e52fff4c4fcea56466
+lastReviewedCommit: e07c06633f3a865d026ef8fcd771c229262a9954
 ---
 
 # TianGong AI Unstructure

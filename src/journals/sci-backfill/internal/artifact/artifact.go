@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -26,7 +27,10 @@ func Parse(raw []byte, expectedTaskID string) (Response, error) {
 		(expectedTaskID != "" && response.TaskID != expectedTaskID) {
 		return response, errors.New("MinerU response does not match the successful task")
 	}
-	typed := 0
+	// Ordinary prose may have no type even with chunk_type=true. Preserve
+	// the raw response and require usable text and page provenance in that case.
+	typed, pagedText := false, true
+	lastPage := 0
 	for _, chunk := range response.Result.Chunks {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(chunk, &fields); err != nil {
@@ -37,11 +41,20 @@ func Parse(raw []byte, expectedTaskID string) (Response, error) {
 			return response, errors.New("MinerU chunk is missing text")
 		}
 		if value := fields["type"]; len(value) != 0 && !bytes.Equal(value, []byte("null")) {
-			typed++
+			var kind string
+			if json.Unmarshal(value, &kind) != nil || strings.TrimSpace(kind) == "" {
+				return response, errors.New("invalid MinerU block type")
+			}
+			typed = true
+		} else if !typed && pagedText {
+			var page int
+			pagedText = strings.TrimSpace(text) != "" && json.Unmarshal(fields["page_number"], &page) == nil &&
+				page > 0 && page >= lastPage
+			lastPage = page
 		}
 	}
-	if typed == 0 {
-		return response, errors.New("MinerU returned no typed blocks")
+	if !typed && !pagedText {
+		return response, errors.New("untyped MinerU blocks require nonblank text and ordered positive pages")
 	}
 	return response, nil
 }

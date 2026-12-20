@@ -69,6 +69,35 @@ func TestPublicationRecoversOriginalReceipt(t *testing.T) {
 	}
 }
 
+func TestProseReceiptRoundTrip(t *testing.T) {
+	const block = `{"text":"Prose on a page without a heading.","page_number":1}`
+	const raw = `{"state":"SUCCESS","task_id":"sample","result":{"result":[` + block + `]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, raw)
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	body, state, err := mineruResult(ctx, srv.Client(), srv.URL, "", "sample")
+	if err != nil || state != "SUCCESS" || string(body) != raw {
+		t.Fatalf("unexpected parser receipt: %s %v", state, err)
+	}
+	path := filepath.Join(t.TempDir(), "paper.json.zst")
+	if _, err := publishArtifact(path, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := publishedArtifact(path, "sample"); err != nil || !ok {
+		t.Fatalf("cannot reopen receipt: %v", err)
+	}
+	compressed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paper, err := decode(ctx, compressed)
+	if err != nil || len(paper.Result.Chunks) != 1 || string(paper.Result.Chunks[0]) != block {
+		t.Fatalf("cloud decode changed prose: %v", err)
+	}
+}
+
 func TestCloudShardMatchesOpenSearch(t *testing.T) {
 	path := os.Getenv("SCI_SHARD_FIXTURE")
 	if path == "" {
