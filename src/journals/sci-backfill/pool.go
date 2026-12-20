@@ -43,7 +43,10 @@ const submitClaimSQL = `with expired as (
  order by h.id limit 1
 ), routed as (
  update pgmq.q_kb_sci_parse_queue q
- set message=jsonb_set(q.message,'{node}',to_jsonb($2::int))
+ set message=jsonb_set(q.message,'{node}',to_jsonb($2::int)) ||
+   case when $2=0 and $4::boolean then
+    jsonb_build_object('sci_profile','mineru-4.4.6/sci-v2','sci_claimed_at',clock_timestamp())
+   else '{}'::jsonb end
  from fresh f where q.msg_id=f.pgmq_msg_id and q.read_ct=0
  and q.message @> jsonb_build_object('job_id',f.id,'pipeline','sci-journal-backfill-v1',
                                      'run_id',$1::text,'node',f.parser_node)

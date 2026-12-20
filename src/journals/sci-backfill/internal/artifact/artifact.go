@@ -10,11 +10,14 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+const Structured = "mineru-4.4.6/sci-v2"
+
 type Response struct {
 	TaskID string `json:"task_id"`
 	State  string `json:"state"`
 	Result struct {
-		Chunks []json.RawMessage `json:"result"`
+		Profile string            `json:"sci_profile,omitempty"`
+		Chunks  []json.RawMessage `json:"result"`
 	} `json:"result"`
 }
 
@@ -26,6 +29,9 @@ func Parse(raw []byte, expectedTaskID string) (Response, error) {
 	if response.State != "SUCCESS" || response.TaskID == "" || len(response.Result.Chunks) == 0 ||
 		(expectedTaskID != "" && response.TaskID != expectedTaskID) {
 		return response, errors.New("MinerU response does not match the successful task")
+	}
+	if response.Result.Profile != "" && response.Result.Profile != Structured {
+		return response, errors.New("unknown SCI profile")
 	}
 	// Ordinary prose may have no type even with chunk_type=true. Preserve
 	// the raw response and require usable text and page provenance in that case.
@@ -39,6 +45,13 @@ func Parse(raw []byte, expectedTaskID string) (Response, error) {
 		var text string
 		if len(fields["text"]) == 0 || bytes.Equal(fields["text"], []byte("null")) || json.Unmarshal(fields["text"], &text) != nil {
 			return response, errors.New("MinerU chunk is missing text")
+		}
+		if response.Result.Profile == Structured {
+			var page int
+			if strings.TrimSpace(text) == "" || json.Unmarshal(fields["page_number"], &page) != nil || page < 1 || page < lastPage || len(fields["type"]) == 0 || bytes.Equal(fields["type"], []byte("null")) {
+				return response, errors.New("invalid structured block")
+			}
+			lastPage = page
 		}
 		if value := fields["type"]; len(value) != 0 && !bytes.Equal(value, []byte("null")) {
 			var kind string

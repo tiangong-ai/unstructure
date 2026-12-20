@@ -132,7 +132,7 @@ func TestSharedPool(t *testing.T) {
 	claim := func(db *pgx.Conn, node int, want string) {
 		t.Helper()
 		var id string
-		err := db.QueryRow(ctx, submitClaimSQL, "test", node, 1).Scan(&id, nil, nil, nil, nil, nil)
+		err := db.QueryRow(ctx, submitClaimSQL, "test", node, 1, true).Scan(&id, nil, nil, nil, nil, nil)
 		if want == "" && errors.Is(err, pgx.ErrNoRows) {
 			return
 		}
@@ -140,6 +140,14 @@ func TestSharedPool(t *testing.T) {
 			t.Fatalf("node %d got %q %v want suffix %s", node, id, err, want)
 		}
 	}
+	exec("begin")
+	claim(a, 0, "5")
+	var marked bool
+	if err := a.QueryRow(ctx, `select message->>'sci_profile'='mineru-4.4.6/sci-v2' and message?'sci_claimed_at'
+	 from pgmq.q_kb_sci_parse_queue where msg_id=5`).Scan(&marked); err != nil || !marked {
+		t.Fatal("missing first claim marker", err)
+	}
+	exec("rollback")
 	exec("begin")
 	claim(a, 148, "5")
 	claim(b, 141, "6") // Skip 148's locked job while it is uncommitted.
@@ -177,7 +185,7 @@ func TestSharedPool(t *testing.T) {
 	}
 	exec(`rollback to test_archive;create or replace function pgmq.archive(text,bigint)
 	returns boolean language sql as $$ delete from pgmq.q_kb_sci_parse_queue where msg_id=$2 returning true $$`)
-	if err := a.QueryRow(ctx, `select t.local_attempts=3 and t.parser_node=0 and q.message->>'node'='0'
+	if err := a.QueryRow(ctx, `select t.local_attempts=3 and t.parser_node=0 and q.message->>'node'='0' and not(q.message?'sci_profile')
 	from private.sci_ingest_tasks t join pgmq.q_kb_sci_parse_queue q on t.pgmq_msg_id=q.msg_id
 	where t.pgmq_msg_id=4`).Scan(&ok); err != nil || !ok {
 		t.Fatal("gateway receipt changed", err)

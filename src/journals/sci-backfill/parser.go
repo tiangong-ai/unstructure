@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ const repo142 = "/home/dell/projects/TianGong-AI-Unstructure"
 type parseTask struct {
 	id, journal, doi, mineru string
 	attempt                  int
+	structured               bool
 }
 
 func runParser(ctx context.Context, c settings, command string) error {
@@ -121,7 +123,7 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	var lease time.Time
 	args := []any{c.RunID, c.ParserNode}
 	if command == "parse-submit" {
-		args = append(args, c.ParseCapacity)
+		args = append(args, c.ParseCapacity, c.ParserGateway && c.Mode == "backfill" && os.Getenv("SCI_STRUCTURED") == "1")
 	}
 	err := db.QueryRow(ctx, sql, args...).Scan(&t.id, &t.journal, &t.doi, &t.mineru, &t.attempt, &lease)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -129,6 +131,23 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	}
 	if err != nil {
 		return false, err
+	}
+	if c.ParserGateway && c.Mode == "backfill" {
+		// The original routing receipt, not the current process setting, decides
+		// the SDK for retries, ambiguous HTTP replies and late finalizers.
+		var profile string
+		err = db.QueryRow(ctx, `select coalesce(q.message->>'sci_profile',a.message->>'sci_profile','')
+		 from private.sci_ingest_tasks t
+		 left join pgmq.q_kb_sci_parse_queue q on q.msg_id=t.pgmq_msg_id
+		 left join pgmq.a_kb_sci_parse_queue a on a.msg_id=t.pgmq_msg_id
+		 where t.id=$1 and t.run_id=$2 and t.local_lease=$3`, t.id, c.RunID, lease).Scan(&profile)
+		if err != nil {
+			return true, err
+		}
+		if profile != "" && profile != artifact.Structured {
+			return true, errors.New("unknown SCI receipt profile")
+		}
+		t.structured = profile == artifact.Structured
 	}
 	root := parserBase(c.ParserNode) + "/mineru/task"
 	docs := filepath.Join(repo142, "docs")
@@ -160,7 +179,13 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		return true, err
 	}
 	if !found {
-		raw, state, err := mineruResult(ctx, client, root, token, t.mineru)
+		var raw []byte
+		var state string
+		if t.structured {
+			raw, state, err = structuredResult(ctx, client, parserBase(c.ParserNode), token, t.mineru)
+		} else {
+			raw, state, err = mineruResult(ctx, client, root, token, t.mineru)
+		}
 		if err == nil && state != "SUCCESS" {
 			var stale bool
 			if err := db.QueryRow(ctx, "select coalesce(parse_submitted_at,now()) < now()-interval '30 minutes' from private.sci_ingest_tasks where id=$1", t.id).Scan(&stale); err != nil {
@@ -257,7 +282,18 @@ func mineruSubmit(ctx context.Context, client *http.Client, root, token, pdfRoot
 	if err = form.WriteField("tier", "advanced"); err != nil {
 		return "", err
 	}
-	part, err := form.CreateFormFile("file", filepath.Base(f.Name()))
+	name := filepath.Base(f.Name())
+	if t.structured {
+		digest := sha256.New()
+		if _, err = io.Copy(digest, io.LimitReader(f, 128<<20+1)); err != nil {
+			return "", err
+		}
+		if _, err = f.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		name = fmt.Sprintf("sci-v2-%x.pdf", digest.Sum(nil))
+	}
+	part, err := form.CreateFormFile("file", name)
 	if err != nil {
 		return "", err
 	}
@@ -296,6 +332,69 @@ func mineruSubmit(ctx context.Context, client *http.Client, root, token, pdfRoot
 		return "", fmt.Errorf("%w: no task ID", errUncertain)
 	}
 	return result.TaskID, nil
+}
+
+func structuredResult(ctx context.Context, client *http.Client, base, token, id string) ([]byte, string, error) {
+	if !uuidName.MatchString(id) {
+		return nil, "", errors.New("invalid gateway ID")
+	}
+	get := func(suffix string) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/tasks/"+id+suffix, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, errors.Join(errUncertain, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("%w: structured poll HTTP %d", errUncertain, resp.StatusCode)
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20+1))
+		if err != nil {
+			return nil, errors.Join(errUncertain, err)
+		}
+		if len(b) > 64<<20 {
+			return nil, errors.New("oversize structured result")
+		}
+		return b, nil
+	}
+	data, err := get("/status")
+	if err != nil {
+		return nil, "", err
+	}
+	var status struct {
+		ID    string `json:"task_id"`
+		State string
+	}
+	if json.Unmarshal(data, &status) != nil || status.ID != id {
+		return nil, "", errUncertain
+	}
+	switch status.State {
+	case "FAILURE", "REVOKED", "EXPIRED":
+		return nil, "", fmt.Errorf("MinerU task %s", status.State)
+	case "SUCCESS":
+	default:
+		return nil, status.State, nil
+	}
+	// The compatibility endpoint discards the new layout fields. Keep the
+	// gateway's original result bytes inside the standard SCI envelope.
+	b, err := get("/result")
+	if err != nil {
+		return nil, "", err
+	}
+	raw := append([]byte(`{"task_id":"`+id+`","state":"SUCCESS","result":`), b...)
+	raw = append(raw, '}')
+	r, err := artifact.Parse(raw, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(raw) > 64<<20 || r.Result.Profile != artifact.Structured {
+		return nil, "", errors.New("SCI version mismatch or oversize envelope")
+	}
+	return raw, "SUCCESS", nil
 }
 
 func mineruResult(ctx context.Context, client *http.Client, root, token, id string) ([]byte, string, error) {

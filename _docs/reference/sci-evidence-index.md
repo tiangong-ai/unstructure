@@ -12,8 +12,8 @@ checkPaths:
   - .gitignore
   - _docs/runbooks/sci-local-server.md
   - _docs/reference/sci-evidence-index.md
-lastReviewedAt: 2026-12-20
-lastReviewedCommit: 1f0e939959c1b167e29b13453761532404b3c300
+lastReviewedAt: 2026-12-21
+lastReviewedCommit: c66673c3a169f785bafabeea1b56ee434b7e31f2
 ---
 
 # SCI 历史证据索引

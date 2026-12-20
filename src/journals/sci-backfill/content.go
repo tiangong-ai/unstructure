@@ -50,18 +50,41 @@ func (r *runner) clean(ctx context.Context, response parserResponse) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("R9 clean: %w", err)
 	}
-	lines := make([]string, len(result.Cleaned))
-	for i, block := range result.Cleaned {
-		lines[i] = block["text"].(string)
-	}
 	var chunks []string
 	pending := ""
-	for _, line := range lines {
+	for _, block := range result.Cleaned {
+		line := block["text"].(string)
+		// Split only retained evidence. Never reconstruct removed references
+		// from the original list items or table sidecar.
+		if response.Result.Profile == artifact.Structured && (block["type"] == "list" || block["type"] == "table") {
+			var parts []string
+			if block["type"] == "table" {
+				parts, err = tableUnits(line, r.codec.Count)
+			} else {
+				parts, err = groupUnits(strings.Split(line, "\n"), "", 108, r.codec.Count)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, part := range parts {
+				if strings.TrimSpace(part) == "" {
+					continue
+				}
+				chunks = append(chunks, pending+part)
+				pending = ""
+			}
+			continue
+		}
 		n, err := r.codec.Count(line)
 		if err != nil {
 			return nil, err
 		}
 		if n > 8100 {
+			if response.Result.Profile == artifact.Structured {
+				chunks = append(chunks, pending+line)
+				pending = ""
+				continue
+			}
 			tables, err := splitLongTables(line, r.codec.Count, 8100)
 			if err != nil {
 				return nil, err

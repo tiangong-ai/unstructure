@@ -33,6 +33,35 @@ Build with `go build -trimpath -o sci-backfill .`. All commands take one JSON co
 
 The manifest node selects the initial partition. Finish enrollment before enabling the pool. A fresh claim requires an untouched file and a matching unread PGMQ message. Claiming updates ownership, lease and the message together. The conditional receipt update and message archive run in one SQL statement. A stale lease cannot archive a message.
 
+### New SCI claims
+
+Roll out dual readers before enabling writes. Install the separate Python
+environment documented in Unstructure-Serve on each parse worker. Upgrade
+the cloud consumer and every finalizer, then set `SCI_STRUCTURED=1` only
+on the gateway backfill submitter. Keep the run ID, normal capacity,
+embedding model (`text-embedding-3-small`, 1,536 dimensions), metadata
+and index names unchanged. No schema change or historical reindex is needed.
+
+The fresh claim records `sci_profile=mineru-4.4.6/sci-v2` and
+`sci_claimed_at` in the unread PGMQ message. Follow `pgmq_msg_id` to
+the live or archived message across retries. Do not infer a version from
+monotonic IDs or publication time. Keep archived messages for the lifetime
+of any retry. The submitter sends `sci-v2-<PDF SHA256>.pdf` with the same
+idempotency key. The finalizer checks the gateway status and wraps the
+raw result download in the usual task envelope. Inspect `result.sci_profile`
+in the compressed artifact to identify the version after queue retention.
+
+Only marked artifacts enable structural grouping after R9. Pack retained
+list lines with a 108-token target and table rows with a 240-token target.
+Repeat headers or the first data row as context. Keep irregular tables
+intact on fallback and apply the final token bound to every chunk.
+Ordinary blocks keep short-line merging. The raw artifact retains original
+text and page information. A mismatch stops publication for that task.
+
+Disable the submitter flag to revert fresh claims. Keep both readers and
+both SDKs until pending, archived retries and late syncs are accounted for.
+Never reset a claim to change versions. Pinecone import remains separate.
+
 ### MinerU block validation
 
 Keep requesting `chunk_type=true`. Ordinary prose can omit `type` or return
