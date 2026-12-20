@@ -13,7 +13,7 @@ checkPaths:
   - _docs/runbooks/sci-local-server.md
   - _docs/reference/sci-evidence-index.md
 lastReviewedAt: 2026-12-20
-lastReviewedCommit: 71714636850cff8ec4e9743fe92ddb4d672a7e48
+lastReviewedCommit: 1f0e939959c1b167e29b13453761532404b3c300
 ---
 
 # SCI 历史证据索引
