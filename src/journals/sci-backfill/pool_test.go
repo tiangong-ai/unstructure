@@ -18,6 +18,37 @@ func (f readinessTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+func TestGatewayOwnerAndUncertainResult(t *testing.T) {
+	for _, tc := range []struct {
+		node, capacity int
+		enabled, valid bool
+	}{
+		{0, 20, true, true}, {0, 21, true, false}, {0, 0, true, false}, {0, 1, false, false},
+		{140, 1, true, false}, {141, 8, false, true},
+	} {
+		c := settings{Mode: "backfill", ParserNode: tc.node, ParserGateway: tc.enabled, ParseCapacity: tc.capacity, MaxCloudBacklog: 100}
+		if (c.validateParser() == nil) != tc.valid {
+			t.Fatalf("invalid ownership check: %+v", tc)
+		}
+	}
+	client := &http.Client{Transport: readinessTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "127.0.0.1:27750" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Fatal("wrong gateway")
+		}
+		if r.URL.Path == "/ready" {
+			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+	})}
+	if !parserReady(context.Background(), client, 0, "test") {
+		t.Fatal("gateway probe")
+	}
+	_, _, err := mineruResult(context.Background(), client, parserBase(0)+"/mineru/task", "test", "task")
+	if !errors.Is(err, errUncertain) {
+		t.Fatal("must retain bound ID on unavailable gateway")
+	}
+}
+
 func TestUnreadyParserSkipsClaim(t *testing.T) {
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized, 0} {
 		called := false
@@ -126,6 +157,45 @@ func TestSharedPool(t *testing.T) {
 	claim(a, 141, "6") // Recover the same attempt at capacity.
 	exec("update private.sci_ingest_tasks set local_state='done' where parser_node in (141,148)")
 	claim(a, 148, "") // No stealing retries, malformed messages or other runs.
+	exec("begin")
+	claim(a, 0, "4") // Unbound retry with its original unread message.
+	exec("update private.sci_ingest_tasks set local_lease=now()-interval '1 second',local_attempts=3 where parser_node=0")
+	claim(a, 0, "4") // Lost receipt on last attempt keeps the same key.
+	exec(`create function pgmq.archive(text,bigint) returns boolean language plpgsql as $$
+	begin raise exception 'archive unavailable'; end $$;savepoint test_archive`)
+	var id string
+	var lease time.Time
+	if err := a.QueryRow(ctx, "select id::text,local_lease from private.sci_ingest_tasks where parser_node=0").Scan(&id, &lease); err != nil {
+		t.Fatal(err)
+	}
+	receipt := func(ts time.Time) error { return a.QueryRow(ctx, submitReceiptSQL, id, ts, id, parserQueue).Scan(nil) }
+	if !errors.Is(receipt(lease.Add(-time.Second)), pgx.ErrNoRows) {
+		t.Fatal("stale lease archived")
+	}
+	if err := receipt(lease); err == nil {
+		t.Fatal("archive failure ignored")
+	}
+	exec(`rollback to test_archive;create or replace function pgmq.archive(text,bigint)
+	returns boolean language sql as $$ delete from pgmq.q_kb_sci_parse_queue where msg_id=$2 returning true $$`)
+	if err := a.QueryRow(ctx, `select t.local_attempts=3 and t.parser_node=0 and q.message->>'node'='0'
+	from private.sci_ingest_tasks t join pgmq.q_kb_sci_parse_queue q on t.pgmq_msg_id=q.msg_id
+	where t.pgmq_msg_id=4`).Scan(&ok); err != nil || !ok {
+		t.Fatal("gateway receipt changed", err)
+	}
+	if err := receipt(lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.QueryRow(ctx, `select local_state='submitted' and mineru_task_id=id and
+	not exists(select from pgmq.q_kb_sci_parse_queue where msg_id=4) from private.sci_ingest_tasks where id=$1`, id).Scan(&ok); err != nil || !ok {
+		t.Fatal("receipt not atomic", err)
+	}
+	exec("rollback")
+	exec("begin")
+	exec("update private.sci_ingest_tasks set parse_submitted_at=now(),mineru_task_id=gen_random_uuid() where pgmq_msg_id=4; delete from pgmq.q_kb_sci_parse_queue where msg_id=4")
+	claim(a, 0, "") // Prior owner still has a receipt.
+	exec("update private.sci_ingest_tasks set mineru_task_id=null where pgmq_msg_id=4")
+	claim(a, 0, "4") // Prior failure already archived its message.
+	exec("rollback")
 	claim(a, 140, "4")
 	if err := a.QueryRow(ctx, parserFinishedSQL, "test").Scan(&ok); err != nil || ok {
 		t.Fatal("premature completion", err)

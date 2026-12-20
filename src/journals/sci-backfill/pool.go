@@ -20,7 +20,7 @@ const parserFinishedSQL = `select sealed and not exists (
 const submitClaimSQL = `with expired as (
  select id from private.sci_ingest_tasks
  where run_id=$1 and parser_node=$2 and local_state='submitting'
-   and local_attempts<3 and local_lease<=now()
+   and (local_attempts<3 or $2=0) and local_lease<=now()
  order by local_lease,id limit 1 for update skip locked
 ), room as (
  select 1 where not exists (select from expired)
@@ -54,8 +54,24 @@ const submitClaimSQL = `with expired as (
  and local_attempts between 1 and 2 and local_lease<=now()
  and exists (select from room) and not exists (select from fresh)
  order by local_lease,id limit 1 for update skip locked
+), legacy as (
+ -- Only adopt a previous failed attempt after its receipt has been cleared.
+ -- Never move a bound task or replay an archived message.
+ select id,parser_node,pgmq_msg_id,parse_submitted_at from private.sci_ingest_tasks
+ where $2=0 and run_id=$1 and parser_node in (140,141,148)
+ and local_state='queued' and local_attempts between 1 and 2 and local_lease<=now()
+ and mineru_task_id is null and exists (select from room)
+ and not exists (select from fresh) and not exists (select from retry)
+ order by local_lease,id limit 1 for update skip locked
+), adopted as (
+ update pgmq.q_kb_sci_parse_queue q set message=jsonb_set(q.message,'{node}','0'::jsonb)
+ from legacy l where l.parse_submitted_at is null and q.msg_id=l.pgmq_msg_id and q.read_ct=0
+ and q.message @> jsonb_build_object('job_id',l.id,'pipeline','sci-journal-backfill-v1',
+                                    'run_id',$1::text,'node',l.parser_node)
+ returning l.id
 ), candidate as (
  select id from expired union all select id from routed union all select id from retry
+ union all select id from adopted union all select id from legacy where parse_submitted_at is not null
 )
 update private.sci_ingest_tasks t set parser_node=$2,local_state='submitting',
  local_attempts=t.local_attempts+case when t.local_state='queued' then 1 else 0 end,
@@ -63,10 +79,27 @@ update private.sci_ingest_tasks t set parser_node=$2,local_state='submitting',
 from candidate where t.id=candidate.id
 returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease`
 
+// Archive only the message returned by the fenced update. A SQL error rolls
+// both changes back. A later attempt can already have an archived message.
+const submitReceiptSQL = `with receipt as (
+ update private.sci_ingest_tasks set mineru_task_id=$3,local_state='submitted',
+ parse_submitted_at=now(),local_lease=now()+interval '5 seconds'
+ where id=$1 and local_lease=$2 and local_state='submitting' returning pgmq_msg_id
+)
+select case when pgmq_msg_id is not null then pgmq.archive($4::text,pgmq_msg_id) end
+from receipt`
+
+func parserBase(node int) string {
+	if node == 0 {
+		return "http://127.0.0.1:27750"
+	}
+	return fmt.Sprintf("http://192.168.1.%d:7770", node)
+}
+
 func parserReady(parent context.Context, client *http.Client, node int, token string) bool {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://192.168.1.%d:7770/ready", node), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parserBase(node)+"/ready", nil)
 	if err != nil {
 		return false
 	}

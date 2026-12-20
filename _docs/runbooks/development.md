@@ -12,8 +12,8 @@ checkPaths:
   - requirements.txt
   - src/**
   - docker/**
-lastReviewedAt: 2026-12-19
-lastReviewedCommit: 339c4721e7462fd1d4c41bdea1b8e94c86a2e3fb
+lastReviewedAt: 2026-12-20
+lastReviewedCommit: 873e61a14c895606f529a0e52fff4c4fcea56466
 ---
 
 # Unstructure Development Runbook
@@ -384,7 +384,7 @@ manifest hash against the KB receipt, journals row and legacy jobs/queues. Retai
 the prior release and backup for rollback; do not run the old finalizer against
 the new UUID-named artifacts.
 
-### SCI historical journal backfill candidate
+### SCI historical journal backfill
 
 The isolated Go backfill entry point is [src/journals/sci-backfill](../../src/journals/sci-backfill/README.md).
 Use its release checklist and schema against a reviewed SCI ledger. Run
@@ -394,7 +394,12 @@ historical job publishes Parquet for manual Pinecone import. Deploying the
 candidate is separate from enabling the worker, applying the production
 database migration, or changing search and daily-ingestion configuration.
 
-On 142, run one submitter and one finalizer per parser (140, 141, 148).
+On 142, use one gateway submitter and three finalizers sharing logical
+owner 0. Check the loopback gateway, dispatcher, persistence and three
+ready nodes first. Keep JJJ on its existing urgent path. The legacy
+direct mode uses a submitter and finalizer per node (140, 141, 148).
+Use only one submission mode for a run. See the
+[gateway settings](../../src/journals/sci-backfill/README.md#unified-parser-on-142).
 Before starting submitters, verify authenticated readiness, the session
 advisory lock support and read/update access to the SCI PGMQ queue. A
 submitter can take fresh work from any of the three partitions. Keep all
@@ -406,8 +411,9 @@ disposable PostgreSQL instance. Run `go test -count=1 ./...` in the module.
 The fixture creates and drops its own test database. The regular test run
 skips that fixture when the variable is unset.
 
-To pause, stop the three `sci-backfill-parser@submit-<node>.service` user
-units, wait for zero submitting, submitted and finalizing rows for the run,
+To pause, stop `sci-parser-gateway@submit.service` in gateway mode or
+the three `sci-backfill-parser@submit-<node>.service` user units in direct
+mode. Wait for zero submitting, submitted and finalizing rows for the run,
 then stop the matching finalizers. Allow 135 seconds for a bounded step
 to finish on SIGTERM. Restore the binary and launcher together on rollback.
 Start finalizers before submitters. An unchanged run resumes from its ledger

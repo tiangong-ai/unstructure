@@ -28,7 +28,7 @@ type parseTask struct {
 
 func runParser(ctx context.Context, c settings, command string) error {
 	token := os.Getenv("SCI_MINERU_TOKEN")
-	if token == "" || parserCapacity[c.ParserNode] == 0 {
+	if token == "" || c.validateParser() != nil {
 		return errors.New("MinerU token and a supported parser node required")
 	}
 	db, err := pgx.Connect(ctx, c.DatabaseURL)
@@ -48,7 +48,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 	}
 	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for ctx.Err() == nil {
-		if command == "parse-submit" {
+		if command == "parse-submit" && !c.ParserGateway {
 			_, err := db.Exec(ctx, `update private.sci_ingest_tasks set local_state='failed',local_lease=null,local_failed_at=now(),
     last_error='final MinerU submission lease expired'
     where run_id=$1 and parser_node=$2 and local_state='submitting' and local_attempts>=3 and local_lease<=now()`, c.RunID, c.ParserNode)
@@ -130,41 +130,31 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	if err != nil {
 		return false, err
 	}
-	root := fmt.Sprintf("http://192.168.1.%d:7770/mineru/task", c.ParserNode)
+	root := parserBase(c.ParserNode) + "/mineru/task"
+	docs := filepath.Join(repo142, "docs")
+	if c.Mode == "smoke" && c.ParserGateway {
+		docs = "docs"
+	}
 	if command == "parse-submit" {
-		taskID, err := mineruSubmit(ctx, client, root, token, filepath.Join(repo142, "docs", "journals"), t)
+		taskID, err := mineruSubmit(ctx, client, root, token, filepath.Join(docs, "journals"), t)
 		if parent.Err() != nil {
 			return true, parent.Err()
 		}
 		save, stop := context.WithTimeout(parent, 8*time.Second)
 		defer stop()
 		if err != nil {
+			if c.ParserGateway && errors.Is(err, errUncertain) {
+				return true, deferGateway(save, db, t, lease, "submitting")
+			}
 			return true, recordParseFailure(save, db, t, lease, err)
 		}
-		tx, err := db.Begin(save)
-		if err != nil {
-			return true, err
-		}
-		defer tx.Rollback(context.Background())
-		var msg *int64
-		err = tx.QueryRow(save, `update private.sci_ingest_tasks
-			set mineru_task_id=$3,local_state='submitted',parse_submitted_at=now(),local_lease=now()+interval '5 seconds'
-			where id=$1 and local_lease=$2 and local_state='submitting' returning pgmq_msg_id`, t.id, lease, taskID).Scan(&msg)
-		if err != nil {
-			return true, err
-		}
-		if msg != nil {
-			if _, err = tx.Exec(save, "select pgmq.archive($1::text,$2::bigint)", parserQueue, *msg); err != nil {
-				return true, err
-			}
-		}
-		if err = tx.Commit(save); err != nil {
+		if err = db.QueryRow(save, submitReceiptSQL, t.id, lease, taskID, parserQueue).Scan(nil); err != nil {
 			return true, err
 		}
 		log.Printf("MinerU submitted uuid=%s task=%s node=%d", t.journal, taskID, c.ParserNode)
 		return true, err
 	}
-	target := filepath.Join(repo142, "docs", c.rawPrefix(), t.journal+".json.zst")
+	target := filepath.Join(docs, c.rawPrefix(), t.journal+".json.zst")
 	stamp, found, err := publishedArtifact(target, t.mineru)
 	if err != nil {
 		return true, err
@@ -186,6 +176,9 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		save, stop := context.WithTimeout(parent, 8*time.Second)
 		defer stop()
 		if err != nil {
+			if c.ParserGateway && errors.Is(err, errUncertain) {
+				return true, deferGateway(save, db, t, lease, "submitted")
+			}
 			return true, recordParseFailure(save, db, t, lease, err)
 		}
 		if state != "SUCCESS" {
@@ -220,6 +213,19 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	}
 	log.Printf("published uuid=%s task=%s", t.journal, t.mineru)
 	return true, nil
+}
+
+var errUncertain = errors.New("MinerU receipt uncertain")
+
+// Do not increment the attempt or change the task ID on transport failures.
+func deferGateway(ctx context.Context, db *pgx.Conn, t parseTask, lease time.Time, state string) error {
+	tag, err := db.Exec(ctx, `update private.sci_ingest_tasks set local_state=$3,
+ local_lease=clock_timestamp()+interval '10 seconds',last_error='gateway receipt uncertain'
+ where id=$1 and local_lease=$2 and parser_node=0 and local_state in ('submitting','finalizing')`, t.id, lease, state)
+	if err == nil && tag.RowsAffected() != 1 {
+		return errors.New("gateway retry lost lease")
+	}
+	return err
 }
 
 func recordParseFailure(ctx context.Context, db *pgx.Conn, t parseTask, lease time.Time, reason error) error {
@@ -274,17 +280,20 @@ func mineruSubmit(ctx context.Context, client *http.Client, root, token, pdfRoot
 	req.Header.Set("Idempotency-Key", fmt.Sprintf("sci-%s-%d", t.id, t.attempt))
 	res, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", errors.Join(errUncertain, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 && res.StatusCode != 202 {
+		if res.StatusCode >= 500 || res.StatusCode == 429 || res.StatusCode == 408 {
+			return "", fmt.Errorf("%w: submit HTTP %d", errUncertain, res.StatusCode)
+		}
 		return "", fmt.Errorf("MinerU submit HTTP %d", res.StatusCode)
 	}
 	var result struct {
 		TaskID string `json:"task_id"`
 	}
 	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&result); err != nil || !uuidName.MatchString(result.TaskID) {
-		return "", errors.New("MinerU returned no task ID")
+		return "", fmt.Errorf("%w: no task ID", errUncertain)
 	}
 	return result.TaskID, nil
 }
@@ -297,15 +306,18 @@ func mineruResult(ctx context.Context, client *http.Client, root, token, id stri
 	req.Header.Set("Authorization", "Bearer "+token)
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.Join(errUncertain, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 && res.StatusCode != 202 {
+		if res.StatusCode >= 500 || res.StatusCode == 429 || res.StatusCode == 408 || res.StatusCode == 404 {
+			return nil, "", fmt.Errorf("%w: poll HTTP %d", errUncertain, res.StatusCode)
+		}
 		return nil, "", fmt.Errorf("MinerU poll HTTP %d", res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<20+1))
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.Join(errUncertain, err)
 	}
 	if len(raw) > 64<<20 {
 		return nil, "", errors.New("MinerU response exceeds 64 MiB")
@@ -315,7 +327,7 @@ func mineruResult(ctx context.Context, client *http.Client, root, token, id stri
 		State  string
 	}
 	if err = json.Unmarshal(raw, &status); err != nil || status.TaskID != id {
-		return nil, "", errors.New("invalid MinerU status or task ID")
+		return nil, "", fmt.Errorf("%w: invalid status or task ID", errUncertain)
 	}
 	switch status.State {
 	case "FAILURE", "REVOKED", "EXPIRED":

@@ -12,7 +12,7 @@ create table if not exists private.sci_ingest_tasks (
   doi text not null,
   journal text not null,
   published_date text not null,
-  parser_node int not null check (parser_node in (140,141,148)),
+  parser_node int not null check (parser_node in (0,140,141,148)),
   mineru_task_id uuid,
   local_state text not null default 'queued',
   local_attempts int not null default 0,

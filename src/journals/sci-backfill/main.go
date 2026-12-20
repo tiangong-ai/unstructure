@@ -45,6 +45,7 @@ type settings struct {
 	ScanSeconds                                           int
 	CloudConcurrency                                      int
 	ParserNode, ParseCapacity, MaxCloudBacklog            int
+	ParserGateway                                         bool
 }
 
 func (c settings) validate() error {
@@ -104,6 +105,12 @@ var parserCapacity = map[int]int{140: 12, 141: 8, 148: 4}
 
 func (c settings) validateParser() error {
 	limit := parserCapacity[c.ParserNode]
+	if c.ParserGateway {
+		if c.ParserNode != 0 {
+			return errors.New("gateway requires logical owner 0")
+		}
+		limit = 20
+	}
 	if c.ParseCapacity < 1 || c.ParseCapacity > limit || (c.Mode == "backfill" && c.MaxCloudBacklog < 1) {
 		return errors.New("invalid parser capacity or cloud backlog")
 	}

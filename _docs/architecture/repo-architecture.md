@@ -11,8 +11,8 @@ checkPaths:
   - src/**
   - docker/**
   - requirements.txt
-lastReviewedAt: 2026-12-19
-lastReviewedCommit: 339c4721e7462fd1d4c41bdea1b8e94c86a2e3fb
+lastReviewedAt: 2026-12-20
+lastReviewedCommit: 873e61a14c895606f529a0e52fff4c4fcea56466
 ---
 
 # Unstructure Architecture
@@ -156,13 +156,16 @@ the idle streak; the existing active delay is retained. The finalizer continues
 its own configured interval (5 seconds on 142), so idle submission polling does
 not delay collection of running parser results. No extra queue/table is needed.
 
-### SCI historical journal backfill candidate
+### SCI historical journal backfill
 
 The separate [Go backfill command](../../src/journals/sci-backfill/README.md)
 uses journal UUIDs in an SCI task ledger, a shared queue on 142 for three
 MinerU parsers (140, 141, 148), the raw JSON publication path and the S3
-notification queue. The first claim binds the document to a ready parser.
-Retries and result retrieval stay there. The GPUStack model route balances
+notification queue. The first claim binds the document to its submission
+endpoint. The 142 gateway uses logical owner 0, keeps a mapping to one
+execution node and returns a single task ID. Direct owners retain their
+own receipts. The gateway handles node selection, failover and downloads.
+The GPUStack model route balances
 inference requests independently of the document assignment. The EC2 consumer
 holds a session lock per index. In one process, up to four consumers
 use independent connections and atomic leases. One also checks due ledger
