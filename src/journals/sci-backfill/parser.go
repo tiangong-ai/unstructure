@@ -49,6 +49,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 		}
 	}
 	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var lastBacklogOK time.Time
 	for ctx.Err() == nil {
 		if command == "parse-submit" && !c.ParserGateway {
 			_, err := db.Exec(ctx, `update private.sci_ingest_tasks set local_state='failed',local_lease=null,local_failed_at=now(),
@@ -58,7 +59,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 				return err
 			}
 		}
-		if command == "parse-submit" && c.MaxCloudBacklog > 0 {
+		if command == "parse-submit" && c.MaxCloudBacklog > 0 && time.Since(lastBacklogOK) >= 5*time.Second {
 			var blocked bool
 			err := db.QueryRow(ctx, `select exists(select 1 from private.sci_ingest_tasks
 			  where run_id=$1 and local_state='done' and cloud_state in ('queued','running')
@@ -67,6 +68,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 				return err
 			}
 			if blocked {
+				lastBacklogOK = time.Time{}
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -74,6 +76,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 				}
 				continue
 			}
+			lastBacklogOK = time.Now()
 		}
 		if ctx.Err() != nil {
 			break
@@ -111,21 +114,20 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		}
 		sql = submitClaimSQL
 	} else {
-		sql = `with candidate as (
-    select id from private.sci_ingest_tasks where run_id=$1 and parser_node=$2
-    and local_state in ('submitted','finalizing') and local_lease<=now()
-    order by local_lease,id limit 1 for update skip locked)
-    update private.sci_ingest_tasks t set local_state='finalizing',local_lease=clock_timestamp()+interval '2 minutes'
-    from candidate where t.id=candidate.id
-    returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease`
+		sql = finalizeClaimSQL
 	}
 	var t parseTask
 	var lease time.Time
+	var profile string
+	var stale bool
 	args := []any{c.RunID, c.ParserNode}
+	dest := []any{&t.id, &t.journal, &t.doi, &t.mineru, &t.attempt, &lease, &profile}
 	if command == "parse-submit" {
 		args = append(args, c.ParseCapacity, c.ParserGateway && c.Mode == "backfill" && os.Getenv("SCI_STRUCTURED") == "1")
+	} else {
+		dest = append(dest, &stale)
 	}
-	err := db.QueryRow(ctx, sql, args...).Scan(&t.id, &t.journal, &t.doi, &t.mineru, &t.attempt, &lease)
+	err := db.QueryRow(ctx, sql, args...).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -135,15 +137,6 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	if c.ParserGateway && c.Mode == "backfill" {
 		// The original routing receipt, not the current process setting, decides
 		// the SDK for retries, ambiguous HTTP replies and late finalizers.
-		var profile string
-		err = db.QueryRow(ctx, `select coalesce(q.message->>'sci_profile',a.message->>'sci_profile','')
-		 from private.sci_ingest_tasks t
-		 left join pgmq.q_kb_sci_parse_queue q on q.msg_id=t.pgmq_msg_id
-		 left join pgmq.a_kb_sci_parse_queue a on a.msg_id=t.pgmq_msg_id
-		 where t.id=$1 and t.run_id=$2 and t.local_lease=$3`, t.id, c.RunID, lease).Scan(&profile)
-		if err != nil {
-			return true, err
-		}
 		if profile != "" && profile != artifact.Structured {
 			return true, errors.New("unknown SCI receipt profile")
 		}
@@ -186,14 +179,8 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		} else {
 			raw, state, err = mineruResult(ctx, client, root, token, t.mineru)
 		}
-		if err == nil && state != "SUCCESS" {
-			var stale bool
-			if err := db.QueryRow(ctx, "select coalesce(parse_submitted_at,now()) < now()-interval '30 minutes' from private.sci_ingest_tasks where id=$1", t.id).Scan(&stale); err != nil {
-				return true, err
-			}
-			if stale {
-				err = errors.New("MinerU did not finish within 30 minutes")
-			}
+		if err == nil && state != "SUCCESS" && stale {
+			err = errors.New("MinerU did not finish within 30 minutes")
 		}
 		if parent.Err() != nil {
 			return true, parent.Err()
