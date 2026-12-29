@@ -50,7 +50,7 @@ const submitClaimSQL = `with expired as (
  from fresh f where q.msg_id=f.pgmq_msg_id and q.read_ct=0
  and q.message @> jsonb_build_object('job_id',f.id,'pipeline','sci-journal-backfill-v1',
                                      'run_id',$1::text,'node',f.parser_node)
- returning f.id
+ returning f.id,coalesce(q.message->>'sci_profile','') as sci_profile
 ), retry as (
  select id from private.sci_ingest_tasks
  where run_id=$1 and parser_node=$2 and local_state='queued'
@@ -71,16 +71,37 @@ const submitClaimSQL = `with expired as (
  from legacy l where l.parse_submitted_at is null and q.msg_id=l.pgmq_msg_id and q.read_ct=0
  and q.message @> jsonb_build_object('job_id',l.id,'pipeline','sci-journal-backfill-v1',
                                     'run_id',$1::text,'node',l.parser_node)
- returning l.id
+ returning l.id,coalesce(q.message->>'sci_profile','') as sci_profile
 ), candidate as (
- select id from expired union all select id from routed union all select id from retry
- union all select id from adopted union all select id from legacy where parse_submitted_at is not null
+ select id,null::text as sci_profile from expired
+ union all select id,sci_profile from routed
+ union all select id,null::text as sci_profile from retry
+ union all select id,sci_profile from adopted
+ union all select id,null::text as sci_profile from legacy where parse_submitted_at is not null
 )
 update private.sci_ingest_tasks t set parser_node=$2,local_state='submitting',
  local_attempts=t.local_attempts+case when t.local_state='queued' then 1 else 0 end,
  local_lease=clock_timestamp()+interval '2 minutes'
 from candidate where t.id=candidate.id
-returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease`
+returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease,
+ coalesce(candidate.sci_profile,
+  (select q.message->>'sci_profile' from pgmq.q_kb_sci_parse_queue q where q.msg_id=t.pgmq_msg_id),
+  (select a.message->>'sci_profile' from pgmq.a_kb_sci_parse_queue a where a.msg_id=t.pgmq_msg_id),
+  '')`
+
+const finalizeClaimSQL = `with candidate as (
+ select id from private.sci_ingest_tasks where run_id=$1 and parser_node=$2
+ and local_state in ('submitted','finalizing') and local_lease<=now()
+ order by local_lease,id limit 1 for update skip locked
+)
+update private.sci_ingest_tasks t set local_state='finalizing',local_lease=clock_timestamp()+interval '2 minutes'
+from candidate where t.id=candidate.id
+returning t.id::text,t.journal_id::text,t.doi,coalesce(t.mineru_task_id::text,''),t.local_attempts,t.local_lease,
+ coalesce(
+  (select q.message->>'sci_profile' from pgmq.q_kb_sci_parse_queue q where q.msg_id=t.pgmq_msg_id),
+  (select a.message->>'sci_profile' from pgmq.a_kb_sci_parse_queue a where a.msg_id=t.pgmq_msg_id),
+  ''),
+ coalesce(t.parse_submitted_at,now()) < now()-interval '30 minutes'`
 
 // Archive only the message returned by the fenced update. A SQL error rolls
 // both changes back. A later attempt can already have an archived message.

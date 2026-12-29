@@ -122,6 +122,7 @@ func TestSharedPool(t *testing.T) {
  run_id text default 'test',parser_node int default 140,local_state text default 'queued',local_attempts int default 0,
  local_lease timestamptz,mineru_task_id uuid,parse_submitted_at timestamptz,pgmq_msg_id bigint);
  create table pgmq.q_kb_sci_parse_queue(msg_id bigint primary key,read_ct int default 0,message jsonb);
+ create table pgmq.a_kb_sci_parse_queue(msg_id bigint primary key,read_ct int default 0,message jsonb);
  insert into private.sci_ingest_tasks(id,pgmq_msg_id) select lpad(i::text,32,'0')::uuid,i from generate_series(1,6) i;
  insert into pgmq.q_kb_sci_parse_queue(msg_id,message) select pgmq_msg_id,jsonb_build_object(
  'job_id',id,'run_id',run_id,'node',parser_node,'pipeline','sci-journal-backfill-v1') from private.sci_ingest_tasks;
@@ -131,8 +132,8 @@ func TestSharedPool(t *testing.T) {
  update private.sci_ingest_tasks set local_attempts=1,local_lease=now()-interval '1 minute' where pgmq_msg_id=4;`)
 	claim := func(db *pgx.Conn, node int, want string) {
 		t.Helper()
-		var id string
-		err := db.QueryRow(ctx, submitClaimSQL, "test", node, 1, true).Scan(&id, nil, nil, nil, nil, nil)
+		var id, profile string
+		err := db.QueryRow(ctx, submitClaimSQL, "test", node, 1, true).Scan(&id, nil, nil, nil, nil, nil, &profile)
 		if want == "" && errors.Is(err, pgx.ErrNoRows) {
 			return
 		}
