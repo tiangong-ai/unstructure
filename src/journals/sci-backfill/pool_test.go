@@ -23,7 +23,7 @@ func TestGatewayOwnerAndUncertainResult(t *testing.T) {
 		node, capacity int
 		enabled, valid bool
 	}{
-		{0, 20, true, true}, {0, 21, true, false}, {0, 0, true, false}, {0, 1, false, false},
+		{0, 20, true, true}, {0, 40, true, true}, {0, 41, true, false}, {0, 0, true, false}, {0, 1, false, false},
 		{140, 1, true, false}, {141, 8, false, true},
 	} {
 		c := settings{Mode: "backfill", ParserNode: tc.node, ParserGateway: tc.enabled, ParseCapacity: tc.capacity, MaxCloudBacklog: 100}

@@ -109,7 +109,7 @@ func (c settings) validateParser() error {
 		if c.ParserNode != 0 {
 			return errors.New("gateway requires logical owner 0")
 		}
-		limit = 20
+		limit = 40
 	}
 	if c.ParseCapacity < 1 || c.ParseCapacity > limit || (c.Mode == "backfill" && c.MaxCloudBacklog < 1) {
 		return errors.New("invalid parser capacity or cloud backlog")
