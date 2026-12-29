@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"local/sci-ingest-pilot/internal/artifact"
 )
 
@@ -53,5 +59,77 @@ func TestStructuredReceipt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type captureS3Put struct {
+	called bool
+	input  *s3.PutObjectInput
+	body   []byte
+}
+
+func (c *captureS3Put) PutObject(_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	c.called = true
+	c.input = params
+	b, err := io.ReadAll(params.Body)
+	if err != nil {
+		return nil, err
+	}
+	c.body = b
+	return &s3.PutObjectOutput{}, nil
+}
+
+func TestDirectS3RawUploadPathAndIntegrity(t *testing.T) {
+	const uuid = "4c6c9bcd-5590-4c64-b814-743a706ea181"
+	payload := []byte("zstd-artifact-bytes")
+	backfill := settings{Mode: "backfill", RunID: "sci-historical-full-v1"}
+
+	// 1. Valid backfill upload checks exact bucket, owner, key, content-type, MD5 and body.
+	cap := &captureS3Put{}
+	if err := uploadRawArtifact(context.Background(), cap, backfill, uuid, payload); err != nil {
+		t.Fatalf("unexpected upload error: %v", err)
+	}
+	if !cap.called {
+		t.Fatal("PutObject was not called")
+	}
+	wantKey := "processed_docs/journal_pickle_v1/" + uuid + ".json.zst"
+	if got := aws.ToString(cap.input.Bucket); got != "tiangong" {
+		t.Fatalf("bucket=%q want tiangong", got)
+	}
+	if got := aws.ToString(cap.input.ExpectedBucketOwner); got != "339712838008" {
+		t.Fatalf("owner=%q want 339712838008", got)
+	}
+	if got := aws.ToString(cap.input.Key); got != wantKey {
+		t.Fatalf("key=%q want %q", got, wantKey)
+	}
+	if got := aws.ToString(cap.input.ContentType); got != "application/octet-stream" {
+		t.Fatalf("content-type=%q want application/octet-stream", got)
+	}
+	sum := md5.Sum(payload)
+	wantMD5 := base64.StdEncoding.EncodeToString(sum[:])
+	if got := aws.ToString(cap.input.ContentMD5); got != wantMD5 {
+		t.Fatalf("content-md5=%q want %q", got, wantMD5)
+	}
+	if !bytes.Equal(cap.body, payload) {
+		t.Fatal("uploaded body bytes mismatch")
+	}
+
+	// 2. Smoke mode must NEVER upload to S3.
+	smoke := settings{Mode: "smoke", RunID: "smoke-test"}
+	capSmoke := &captureS3Put{}
+	if err := uploadRawArtifact(context.Background(), capSmoke, smoke, uuid, payload); err == nil || capSmoke.called {
+		t.Fatalf("smoke mode must reject upload: err=%v called=%v", err, capSmoke.called)
+	}
+
+	// 3. Invalid UUID / path traversal / empty payload must be rejected before calling S3.
+	for _, bad := range []string{"", "../" + uuid, "sub/" + uuid, uuid + ".json.zst", "NOT-A-UUID"} {
+		capBad := &captureS3Put{}
+		if err := uploadRawArtifact(context.Background(), capBad, backfill, bad, payload); err == nil || capBad.called {
+			t.Fatalf("bad id %q must be rejected: err=%v called=%v", bad, err, capBad.called)
+		}
+	}
+	capEmpty := &captureS3Put{}
+	if err := uploadRawArtifact(context.Background(), capEmpty, backfill, uuid, nil); err == nil || capEmpty.called {
+		t.Fatalf("empty payload must be rejected: err=%v called=%v", err, capEmpty.called)
 	}
 }

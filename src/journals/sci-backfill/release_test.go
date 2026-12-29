@@ -55,15 +55,15 @@ func TestParserCapacity(t *testing.T) {
 func TestPublicationRecoversOriginalReceipt(t *testing.T) {
 	raw := []byte(`{"state":"SUCCESS","task_id":"sample","result":{"result":[{"text":"Hello","type":"text"}]}}`)
 	path := t.TempDir() + "/paper.json.zst"
-	stamp, err := publishArtifact(path, raw)
+	stamp, _, err := publishArtifact(path, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual, ok, err := publishedArtifact(path, "sample")
+	actual, _, ok, err := publishedArtifact(path, "sample")
 	if err != nil || !ok || actual.Sub(stamp).Abs() > time.Millisecond {
 		t.Fatalf("unexpected published receipt: %v %t %v", actual, ok, err)
 	}
-	_, ok, err = publishedArtifact(path, "previous")
+	_, _, ok, err = publishedArtifact(path, "previous")
 	if err != nil || ok {
 		t.Fatal("accepted an old parser task")
 	}
@@ -82,10 +82,10 @@ func TestProseReceiptRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected parser receipt: %s %v", state, err)
 	}
 	path := filepath.Join(t.TempDir(), "paper.json.zst")
-	if _, err := publishArtifact(path, body); err != nil {
+	if _, _, err := publishArtifact(path, body); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := publishedArtifact(path, "sample"); err != nil || !ok {
+	if _, _, ok, err := publishedArtifact(path, "sample"); err != nil || !ok {
 		t.Fatalf("cannot reopen receipt: %v", err)
 	}
 	compressed, err := os.ReadFile(path)

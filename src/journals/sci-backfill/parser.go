@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5"
 	"local/sci-ingest-pilot/internal/artifact"
 )
@@ -49,6 +54,17 @@ func runParser(ctx context.Context, c settings, command string) error {
 		}
 	}
 	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var s3Client s3PutObjectAPI
+	if command == "parse-finalize" && c.Mode == "backfill" {
+		if awsc, err := config.LoadDefaultConfig(ctx, config.WithRegion(region)); err != nil {
+			log.Printf("direct S3 raw upload disabled (config load failed): %v", err)
+		} else if _, err := awsc.Credentials.Retrieve(ctx); err != nil {
+			log.Printf("direct S3 raw upload disabled (no credentials): %v", err)
+		} else {
+			s3Client = s3.NewFromConfig(awsc)
+			log.Printf("direct S3 raw upload enabled bucket=%s prefix=%s", bucket, c.rawPrefix())
+		}
+	}
 	var lastBacklogOK time.Time
 	for ctx.Err() == nil {
 		if command == "parse-submit" && !c.ParserGateway {
@@ -82,7 +98,7 @@ func runParser(ctx context.Context, c settings, command string) error {
 			break
 		}
 		// Drain the current bounded claim and receipt on shutdown.
-		did, err := parserStep(context.WithoutCancel(ctx), db, client, c, command, token)
+		did, err := parserStepWithS3(context.WithoutCancel(ctx), db, client, s3Client, c, command, token)
 		if err != nil {
 			return err
 		}
@@ -105,6 +121,10 @@ func runParser(ctx context.Context, c settings, command string) error {
 }
 
 func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c settings, command, token string) (bool, error) {
+	return parserStepWithS3(parent, db, client, nil, c, command, token)
+}
+
+func parserStepWithS3(parent context.Context, db *pgx.Conn, client *http.Client, s3Client s3PutObjectAPI, c settings, command, token string) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, 110*time.Second)
 	defer cancel()
 	var sql string
@@ -167,7 +187,7 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		return true, err
 	}
 	target := filepath.Join(docs, c.rawPrefix(), t.journal+".json.zst")
-	stamp, found, err := publishedArtifact(target, t.mineru)
+	stamp, data, found, err := publishedArtifact(target, t.mineru)
 	if err != nil {
 		return true, err
 	}
@@ -198,7 +218,7 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
      where id=$1 and local_lease=$2 and local_state='finalizing'`, t.id, lease)
 			return true, err
 		}
-		stamp, err = publishArtifact(target, raw)
+		stamp, data, err = publishArtifact(target, raw)
 		if err != nil {
 			return true, err
 		}
@@ -210,10 +230,14 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 		return true, err
 	}
 	defer tx.Rollback(context.Background())
+	scanDelay := 30
+	if s3Client != nil {
+		scanDelay = 5
+	}
 	tag, err := tx.Exec(save, `with receipt as (update private.sci_ingest_tasks set local_state='done',local_published_at=$3,
-  local_lease=null,scan_at=now()+interval '30 seconds',last_error=null
+  local_lease=null,scan_at=now()+make_interval(secs=>$4),last_error=null
   where id=$1 and local_lease=$2 and local_state='finalizing' returning journal_id,doi)
-  update public.journals j set unstructure_time=$3 from receipt r where j.id=r.journal_id and j.doi=r.doi`, t.id, lease, stamp)
+  update public.journals j set unstructure_time=$3 from receipt r where j.id=r.journal_id and j.doi=r.doi`, t.id, lease, stamp, scanDelay)
 	if err != nil {
 		return true, err
 	}
@@ -223,7 +247,19 @@ func parserStep(parent context.Context, db *pgx.Conn, client *http.Client, c set
 	if err := tx.Commit(save); err != nil {
 		return true, err
 	}
-	log.Printf("published uuid=%s task=%s", t.journal, t.mineru)
+	s3State := "skip"
+	if s3Client != nil {
+		upCtx, upCancel := context.WithTimeout(parent, 20*time.Second)
+		upErr := uploadRawArtifact(upCtx, s3Client, c, t.journal, data)
+		upCancel()
+		if upErr != nil {
+			s3State = "fallback"
+			log.Printf("S3 direct upload uuid=%s failed (falling back to NAS sync): %v", t.journal, upErr)
+		} else {
+			s3State = "ok"
+		}
+	}
+	log.Printf("published uuid=%s task=%s s3=%s", t.journal, t.mineru, s3State)
 	return true, nil
 }
 
@@ -426,67 +462,106 @@ func mineruResult(ctx context.Context, client *http.Client, root, token, id stri
 	return raw, status.State, nil
 }
 
-func publishedArtifact(path, id string) (time.Time, bool, error) {
+type s3PutObjectAPI interface {
+	PutObject(ctx context.Context, params *s3.PutObjectInput, optFns ...func(*s3.Options)) (*s3.PutObjectOutput, error)
+}
+
+func rawArtifactS3Key(c settings, journalID string) (string, error) {
+	if c.Mode != "backfill" {
+		return "", errors.New("direct S3 upload is only allowed in backfill mode")
+	}
+	prefix := c.rawPrefix()
+	if prefix != rawRoot {
+		return "", fmt.Errorf("unexpected raw S3 prefix %q", prefix)
+	}
+	if !uuidName.MatchString(journalID) {
+		return "", fmt.Errorf("invalid journal UUID %q for S3 key", journalID)
+	}
+	return prefix + journalID + ".json.zst", nil
+}
+
+func uploadRawArtifact(ctx context.Context, client s3PutObjectAPI, c settings, journalID string, data []byte) error {
+	key, err := rawArtifactS3Key(c, journalID)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("refusing to upload empty artifact")
+	}
+	sum := md5.Sum(data)
+	contentMD5 := base64.StdEncoding.EncodeToString(sum[:])
+	_, err = client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:              aws.String(bucket),
+		ExpectedBucketOwner: aws.String(bucketOwner),
+		Key:                 aws.String(key),
+		Body:                bytes.NewReader(data),
+		ContentType:         aws.String("application/octet-stream"),
+		ContentMD5:          aws.String(contentMD5),
+	})
+	return err
+}
+
+func publishedArtifact(path, id string) (time.Time, []byte, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, false, nil
+		return time.Time{}, nil, false, nil
 	}
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, nil, false, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 64<<20+1))
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, nil, false, err
 	}
 	st, err := f.Stat()
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, nil, false, err
 	}
 	parsed, err := decode(context.Background(), data)
 	if err != nil || parsed.TaskID != id {
-		return time.Time{}, false, nil
+		return time.Time{}, nil, false, nil
 	}
-	return st.ModTime(), true, nil
+	return st.ModTime(), data, true, nil
 }
 
-func publishArtifact(path string, raw []byte) (time.Time, error) {
+func publishArtifact(path string, raw []byte) (time.Time, []byte, error) {
 	data, err := artifact.Compress(raw)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".sci-publish-*")
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
 	if _, err = f.Write(data); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	stamp := time.Now()
 	if err = os.Chtimes(f.Name(), stamp, stamp); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err = f.Sync(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err = f.Close(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
 	defer dir.Close()
 	if err := dir.Sync(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
 	}
-	return stamp, nil
+	return stamp, data, nil
 }
