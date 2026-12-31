@@ -23,7 +23,7 @@ lastReviewedCommit: c66673c3a169f785bafabeea1b56ee434b7e31f2
 
 This repository owns document parsing, chunking, and unstructured processing
 scripts for TianGong AI source domains, including ESG, education, journals,
-patents, reports, standards, textbooks, and related vector/index preparation
+reports, standards, textbooks, and related vector/index preparation
 flows.
 
 ## Boundaries

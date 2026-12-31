@@ -25,7 +25,7 @@ Workflows are organized by source domain under `src/**`.
 
 ## Key Paths
 
-- `src/{ali,education,edu_textbooks,esg,journals,patents,pptx,reports,standards}/**`:
+- `src/{ali,education,edu_textbooks,esg,journals,pptx,reports,standards}/**`:
   source-domain processing scripts.
 - `src/kb_parse_worker/**`: KB F03 parse and S3-ready workers. The parse
   worker consumes `kb_parse_queue`, claims jobs through the KB control plane,
